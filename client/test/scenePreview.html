@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>Kiểm tra ghế và nhân vật</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #121a22; color: #e6edf0; font-family: Arial, sans-serif; }
+  header { padding: 28px 32px 20px; }
+  h1 { margin: 0 0 8px; font-size: 25px; }
+  p { margin: 0; font-size: 14px; color: #a7bbc7; }
+  canvas { display: block; }
+  footer { display: grid; grid-template-columns: repeat(3, 1fr); padding: 14px 18px 26px; gap: 12px; }
+  footer div { padding: 0 14px; }
+  b { display: block; color: #d8ef82; font-size: 14px; margin-bottom: 8px; }
+  span { color: #a7bbc7; font-size: 13px; line-height: 1.5; }
+</style>
+<header><h1>Ghế và nhân vật đã chỉnh hướng</h1><p>Khán giả ngồi hướng về màn chiếu. Người trên sân khấu quay về khán giả.</p></header>
+<canvas id="preview"></canvas>
+<footer>
+  <div><b>NHÌN TỪ PHÍA SAU</b><span>Tựa lưng ở sau người ngồi.<br>Bảng tên nằm trên lưng ghế, đọc được từ cuối rạp.</span></div>
+  <div><b>NHÌN TỪ BÊN</b><span>Đùi nằm trên đệm, đầu gối gập.<br>Hai chân hiện đầy đủ và bàn chân đặt xuống sàn.</span></div>
+  <div><b>TRÊN SÂN KHẤU</b><span>Nhân vật quay mặt về khán giả.<br>Tay giơ sang hai bên, bảng tên ở trước ngực.</span></div>
+</footer>
+<script type="module">
+import * as THREE from 'three';
+import { createCinemaModels } from '/src/scene/cinemaModels.js';
+
+const materials = new Map();
+const models = createCinemaModels({
+  getMat(color) {
+    if (!materials.has(color)) materials.set(color, new THREE.MeshStandardMaterial({ color, roughness: 0.85 }));
+    return materials.get(color);
+  },
+  createNameTagTexture(name) {
+    const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 72;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#d8ef82'; context.beginPath(); context.roundRect(2, 4, 252, 64, 12); context.fill();
+    context.fillStyle = '#1e241c'; context.font = 'bold 27px Arial'; context.textAlign = 'center';
+    context.textBaseline = 'middle'; context.fillText(name, 128, 38);
+    const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  },
+});
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('preview'), antialias: true });
+renderer.setSize(1200, 440); renderer.setPixelRatio(1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.2;
+renderer.setScissorTest(true);
+for (let index = 0; index < 3; index++) {
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(index % 2 ? '#1c2a34' : '#18242e');
+  scene.add(new THREE.HemisphereLight(0xf0f4ff, 0x4d4b40, 3));
+  const light = new THREE.DirectionalLight(0xffe1b6, 3.2); light.position.set(-2, 5, 3); scene.add(light);
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.08, 3.3), new THREE.MeshStandardMaterial({ color: '#293944' }));
+  floor.position.y = -0.04; scene.add(floor);
+  const character = models.createCharacter({ name: index === 2 ? 'Sân khấu' : 'Khán giả', color: index === 2 ? '#ecb3c8' : '#93c5fd',
+    isMe: true, isSeated: index !== 2, isStage: index === 2 });
+  scene.add(character.group);
+  if (index !== 2) scene.add(models.createSeat({ id: 'A5', isVip: index === 0 }));
+  if (index === 1) scene.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0.025, -0.8), 0.6, 0xd8ef82, 0.15, 0.11));
+  const camera = new THREE.PerspectiveCamera(38, 400 / 440, 0.1, 20);
+  camera.position.set(...(index === 0 ? [2.9, 2.6, 4.2] : index === 1 ? [4.4, 2.0, -1.0] : [0.4, 2.2, 5.3]));
+  camera.lookAt(0, index === 2 ? 1.25 : 0.9, 0);
+  renderer.setViewport(index * 400, 0, 400, 440); renderer.setScissor(index * 400, 0, 400, 440);
+  renderer.render(scene, camera);
+}
+window.previewReady = true;
+</script>
+</html>

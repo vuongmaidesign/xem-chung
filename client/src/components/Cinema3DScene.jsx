@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { CSS3DRenderer, CSS3DObject } from 'three/examples/jsm/renderers/CSS3DRenderer.js';
+import { createCinemaModels } from '../scene/cinemaModels';
 
 export default function Cinema3DScene({
   video,
@@ -237,10 +238,14 @@ export default function Cinema3DScene({
     createBox(sceneGL, 0, 17, -0.5, 0.045, 2.1, 0.045, getMat('#6e736f', 0.2, 0.9));
 
     // =================================================================
-    // 10. KHỞI TẠO 100 GHẾ SOFA TRỐNG (10 HÀNG x 10 CỘT CHUẨN CHOIGIVUI)
+    // 10. 100 ghế hướng về màn chiếu (-Z), chừa lối đi giữa hai dãy.
     // =================================================================
+    const models = createCinemaModels({
+      getMat,
+      createNameTagTexture: (name, isMe) => createNameTagTexture(name, isMe),
+    });
     const seatMap = new Map();
-    const seatHitBoxes = [];
+    const seatPlacements = [];
 
     for (let r = 0; r < 10; r++) {
       const rowLetter = String.fromCharCode(65 + r); // A đến J
@@ -258,33 +263,16 @@ export default function Cinema3DScene({
 
         const isVip = (r === 0 && (c === 4 || c === 5));
 
-        // Ghế sofa
-        createBox(sceneGL, x, y + 0.65, z, 1.15, 0.9, 0.35, getMat(isVip ? '#881337' : '#222629', 0.8));
-        createBox(sceneGL, x, y + 0.25, z + 0.35, 1.15, 0.3, 0.8, getMat(isVip ? '#881337' : '#1c2022', 0.8));
-
-        // Ghế VIP có vương miện
-        if (isVip) {
-          const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.25, 0.3, 6), getMat('#facc15', 0.2, 0.8));
-          crown.position.set(x, y + 2.1, z);
-          sceneGL.add(crown);
-        }
-
-        // Hit box để raycast bấm chọn ghế ngồi
-        const hitBox = new THREE.Mesh(
-          new THREE.BoxGeometry(1.3, 1.4, 1.3),
-          new THREE.MeshBasicMaterial({ visible: false })
-        );
-        hitBox.position.set(x, y + 0.7, z + 0.3);
-        hitBox.userData = { seatId, x, y, z, isVip };
-        sceneGL.add(hitBox);
-        seatHitBoxes.push(hitBox);
+        seatPlacements.push({ id: seatId, isVip, x, y, z });
 
         seatMap.set(seatId, { id: seatId, x, y, z, isVip, row: rowLetter, number: seatNum });
       }
     }
+    const seatObjects = models.createSeatBatch(seatPlacements);
+    sceneGL.add(seatObjects);
 
     // =================================================================
-    // 11. HỆ THỐNG NHÂN VẬT 3D CỰC ĐẸP & CHUYỂN ĐỘNG (WALKING & CHEERING)
+    // 11. Nhân vật có khớp vai, khuỷu tay, hông và đầu gối.
     // =================================================================
     const audienceGroup = new THREE.Group();
     sceneGL.add(audienceGroup);
@@ -321,161 +309,7 @@ export default function Cinema3DScene({
       return new THREE.CanvasTexture(c);
     };
 
-    // Helper dựng nhân vật hoàn chỉnh (Đầu, tóc, thân áo, 2 tay có bàn tay, 2 chân, badge tên lưng áo)
-    const createCharacter = ({ color, name, isMe, isStage, isSeated }) => {
-      const g = new THREE.Group();
-      const skinMat = getMat('#cba07d', 0.6);
-      const hairMat = getMat('#2b221c', 0.9);
-      const shirtMat = getMat(color || '#93c5fd', 0.7);
-      const pantsMat = getMat('#1e293b', 0.85);
-
-      // 1. Thân áo (Torso)
-      const torso = new THREE.Mesh(boxGeo, shirtMat);
-      torso.scale.set(0.68, 0.82, 0.46);
-      torso.position.y = 1.05;
-      g.add(torso);
-
-      // Badge tên gắn ngay sau lưng áo (Chuẩn theo screenshot!)
-      const badgeTex = createNameTagTexture(name, isMe);
-      const badge = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.56, 0.16),
-        new THREE.MeshBasicMaterial({ map: badgeTex, transparent: true })
-      );
-      badge.position.set(0, 1.1, 0.235);
-      g.add(badge);
-
-      // 2. Đầu & Tóc (Head & Hair)
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.31, 20, 16), skinMat);
-      head.position.y = 1.68;
-      g.add(head);
-
-      const hair = new THREE.Mesh(
-        new THREE.SphereGeometry(0.325, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.48),
-        hairMat
-      );
-      hair.rotation.x = -Math.PI / 2;
-      hair.position.y = 1.71;
-      g.add(hair);
-
-      // 3. Hai cánh tay (Arms có khớp vai và bàn tay)
-      const armGeo = new THREE.CylinderGeometry(0.09, 0.08, 0.6, 16);
-      const handGeo = new THREE.SphereGeometry(0.09, 12, 12);
-
-      // Tay trái
-      const armL = new THREE.Group();
-      armL.position.set(-0.43, 1.35, 0);
-      const armMeshL = new THREE.Mesh(armGeo, shirtMat);
-      armMeshL.position.y = -0.26;
-      armL.add(armMeshL);
-      const handMeshL = new THREE.Mesh(handGeo, skinMat);
-      handMeshL.position.y = -0.56;
-      armL.add(handMeshL);
-      g.add(armL);
-
-      // Tay phải
-      const armR = new THREE.Group();
-      armR.position.set(0.43, 1.35, 0);
-      const armMeshR = new THREE.Mesh(armGeo, shirtMat);
-      armMeshR.position.y = -0.26;
-      armR.add(armMeshR);
-      const handMeshR = new THREE.Mesh(handGeo, skinMat);
-      handMeshR.position.y = -0.56;
-      armR.add(handMeshR);
-      g.add(armR);
-
-      // 4. Hai chân (Legs có quần và giày)
-      const legGeo = new THREE.CylinderGeometry(0.11, 0.1, 0.62, 16);
-      const shoeGeo = new THREE.BoxGeometry(0.18, 0.12, 0.28);
-
-      const legL = new THREE.Group();
-      legL.position.set(-0.19, 0.64, 0);
-      const legMeshL = new THREE.Mesh(legGeo, pantsMat);
-      legMeshL.position.y = -0.28;
-      legL.add(legMeshL);
-      const shoeMeshL = new THREE.Mesh(shoeGeo, getMat('#0f172a', 0.9));
-      shoeMeshL.position.set(0, -0.58, 0.04);
-      legL.add(shoeMeshL);
-      g.add(legL);
-
-      const legR = new THREE.Group();
-      legR.position.set(0.19, 0.64, 0);
-      const legMeshR = new THREE.Mesh(legGeo, pantsMat);
-      legMeshR.position.y = -0.28;
-      legR.add(legMeshR);
-      const shoeMeshR = new THREE.Mesh(shoeGeo, getMat('#0f172a', 0.9));
-      shoeMeshR.position.set(0, -0.58, 0.04);
-      legR.add(shoeMeshR);
-      g.add(legR);
-
-      // Vòng tròn neon dưới chân khi lên sân khấu
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.48, 0.58, 32),
-        new THREE.MeshBasicMaterial({ color: color || '#ec4899', side: THREE.DoubleSide })
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.02;
-      ring.visible = Boolean(isStage);
-      g.add(ring);
-
-      // Thiết lập tư thế ban đầu:
-      const setPose = (pose) => {
-        if (pose === 'stage') {
-          // Tư thế trên sân khấu: Giơ 2 tay lên cao quẩy nhạc \o/ như ảnh thực tế!
-          ring.visible = true;
-          legL.visible = true;
-          legR.visible = true;
-          torso.position.y = 1.05;
-          head.position.y = 1.68;
-          hair.position.y = 1.71;
-          badge.position.y = 1.1;
-          armL.position.set(-0.43, 1.35, 0);
-          armR.position.set(0.43, 1.35, 0);
-          armL.rotation.set(0, 0, Math.PI * 0.78);
-          armR.rotation.set(0, 0, -Math.PI * 0.78);
-          legL.rotation.set(0, 0, 0);
-          legR.rotation.set(0, 0, 0);
-        } else if (pose === 'seated') {
-          // Tư thế ngồi: Chân gập/ẩn, 2 tay đặt thoải mái về phía trước tựa vào thành ghế
-          ring.visible = false;
-          legL.visible = false;
-          legR.visible = false;
-          torso.position.y = 0.72;
-          badge.position.y = 0.76;
-          head.position.y = 1.34;
-          hair.position.y = 1.37;
-          armL.position.set(-0.42, 0.98, 0.1);
-          armR.position.set(0.42, 0.98, 0.1);
-          armL.rotation.set(Math.PI / 3.5, 0, 0.15);
-          armR.rotation.set(Math.PI / 3.5, 0, -0.15);
-        } else if (pose === 'walking') {
-          // Tư thế đi đứng
-          ring.visible = false;
-          legL.visible = true;
-          legR.visible = true;
-          torso.position.y = 1.05;
-          head.position.y = 1.68;
-          hair.position.y = 1.71;
-          badge.position.y = 1.1;
-          armL.position.set(-0.43, 1.35, 0);
-          armR.position.set(0.43, 1.35, 0);
-          armL.rotation.set(0, 0, 0.08);
-          armR.rotation.set(0, 0, -0.08);
-        }
-      };
-
-      setPose(isStage ? 'stage' : (isSeated ? 'seated' : 'walking'));
-
-      return {
-        group: g,
-        armL,
-        armR,
-        legL,
-        legR,
-        ring,
-        torso,
-        setPose,
-      };
-    };
+    const createCharacter = models.createCharacter;
 
     // Hàm render động: Khán giả di chuyển, đi lại và ngồi ghế mượt mà!
     const updateAudience = (userList, seatList, stageStatus) => {
@@ -499,6 +333,7 @@ export default function Cinema3DScene({
       for (const [uid, char] of charactersMap.entries()) {
         if (!activeUserIds.has(uid)) {
           audienceGroup.remove(char.group);
+          char.dispose();
           charactersMap.delete(uid);
         }
       }
@@ -523,22 +358,23 @@ export default function Cinema3DScene({
           else if (nStage === 2) targetX = idx === 0 ? -1.8 : 1.8;
           else if (nStage === 3) targetX = (idx - 1) * 2.8;
           else targetX = (idx - (nStage - 1) / 2) * 2.2;
-          targetY = 0.35;
+          targetY = 0.30;
           targetZ = -6.5;
         } else {
           isSeated = true;
           let seatPos = u.seatId ? seatMap.get(u.seatId) : null;
           if (!seatPos) seatPos = seatMap.get('A5') || { x: 0, y: 0, z: 0 };
           targetX = seatPos.x;
-          targetY = seatPos.y + 0.08;
-          targetZ = seatPos.z + 0.05;
+          targetY = seatPos.y;
+          targetZ = seatPos.z;
         }
 
         let char = charactersMap.get(u.id);
+        const displayName = isMe ? `${u.nickname || 'Bạn'} (Bạn)` : (u.nickname || 'Khán giả');
+        const targetPose = onStage ? 'stage' : (isSeated ? 'seated' : 'walking');
 
         if (!char) {
           // Tạo nhân vật mới
-          const displayName = isMe ? `${u.nickname || 'Bạn'} (Bạn)` : (u.nickname || 'Khán giả');
           char = createCharacter({
             color: u.color || '#93c5fd',
             name: displayName,
@@ -551,30 +387,39 @@ export default function Cinema3DScene({
           audienceGroup.add(char.group);
           charactersMap.set(u.id, char);
         } else {
-          // Nếu đã tồn tại nhân vật, kiểm tra xem vị trí có đổi không để tạo bước đi (Walking Animation!)
-          const dx = targetX - char.group.position.x;
-          const dz = targetZ - char.group.position.z;
-          const dist = Math.hypot(dx, dz);
-
-          if (dist > 0.4) {
-            // TẠO LỘ TRÌNH ĐI BỘ QUA LỐI ĐI RẠP (AISLE WALKING PATH)
-            const startX = char.group.position.x;
-            const startZ = char.group.position.z;
-            const aisleX = startX >= 0 ? 0.8 : -0.8;
-            const targetAisleX = targetX >= 0 ? 0.8 : -0.8;
-
-            char.isWalking = true;
-            char.walkStartTime = performance.now();
-            char.walkDuration = Math.min(2200, Math.max(900, dist * 250)); // Thời gian đi bộ tỉ lệ theo quãng đường
-            char.startPos = { x: startX, y: char.group.position.y, z: startZ };
-            char.targetPos = { x: targetX, y: targetY, z: targetZ };
-            char.aislePos1 = { x: aisleX, y: Math.max(char.group.position.y, targetY), z: startZ };
-            char.aislePos2 = { x: targetAisleX, y: Math.max(char.group.position.y, targetY), z: targetZ };
-            char.targetPose = onStage ? 'stage' : (isSeated ? 'seated' : 'walking');
-            char.setPose('walking');
-          } else {
-            char.group.position.set(targetX, targetY, targetZ);
-            char.setPose(onStage ? 'stage' : (isSeated ? 'seated' : 'walking'));
+          char.updateAppearance({ color: u.color || '#93c5fd', name: displayName, isMe });
+          const alreadyWalkingThere = char.isWalking && char.targetPose === targetPose &&
+            Math.hypot(targetX - char.targetPos.x, targetZ - char.targetPos.z) < 0.1;
+          if (!alreadyWalkingThere) {
+            const distance = Math.hypot(targetX - char.group.position.x, targetZ - char.group.position.z);
+            if (distance > 0.4) {
+              const start = char.group.position.clone();
+              // Step into the space in front of the row, then use the center aisle.
+              // Crossing sideways at the seat center would walk through backrests.
+              const exitZ = char.pose === 'seated' ? start.z - 0.90 : char.pose === 'stage' ? -4.4 : start.z;
+              const entryZ = onStage ? -4.4 : targetZ - 0.90;
+              char.waypoints = [start,
+                new THREE.Vector3(start.x, start.y, exitZ),
+                new THREE.Vector3(0, start.y, exitZ),
+                new THREE.Vector3(0, targetY, entryZ),
+                new THREE.Vector3(targetX, targetY, entryZ),
+                new THREE.Vector3(targetX, targetY, targetZ)];
+              char.pathLengths = [0];
+              for (let index = 1; index < char.waypoints.length; index++) {
+                char.pathLengths.push(char.pathLengths[index - 1] + char.waypoints[index].distanceTo(char.waypoints[index - 1]));
+              }
+              char.pathLength = char.pathLengths.at(-1);
+              char.isWalking = true;
+              char.walkStartTime = performance.now();
+              char.walkDuration = Math.min(6500, Math.max(900, char.pathLength * 140));
+              char.targetPos = { x: targetX, y: targetY, z: targetZ };
+              char.targetPose = targetPose;
+              char.setPose('walking');
+            } else {
+              char.isWalking = false;
+              char.group.position.set(targetX, targetY, targetZ);
+              char.setPose(targetPose);
+            }
           }
         }
 
@@ -600,9 +445,9 @@ export default function Cinema3DScene({
       mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
       raycaster.setFromCamera(mouse, camera);
-      const hits = raycaster.intersectObjects(seatHitBoxes);
+      const hits = raycaster.intersectObjects(seatObjects.children);
       if (hits.length > 0) {
-        const hitSeatId = hits[0].object.userData?.seatId;
+        const hitSeatId = hits[0].object.userData.seatIds?.[hits[0].instanceId];
         if (hitSeatId && onSelectSeatRef.current) {
           onSelectSeatRef.current(hitSeatId);
         }
@@ -675,39 +520,20 @@ export default function Cinema3DScene({
         if (char.isWalking) {
           const progress = Math.min(1, (now - char.walkStartTime) / char.walkDuration);
 
-          let curX, curY, curZ;
-          let dirX = 0, dirZ = 0;
-
-          if (progress < 0.25) {
-            // Bước 1: Từ ghế bước ra lối đi
-            const p = progress / 0.25;
-            curX = THREE.MathUtils.lerp(char.startPos.x, char.aislePos1.x, p);
-            curY = THREE.MathUtils.lerp(char.startPos.y, char.aislePos1.y, p);
-            curZ = char.startPos.z;
-            dirX = char.aislePos1.x - char.startPos.x;
-          } else if (progress < 0.75) {
-            // Bước 2: Đi dọc theo lối đi rạp chiếu
-            const p = (progress - 0.25) / 0.5;
-            curX = THREE.MathUtils.lerp(char.aislePos1.x, char.aislePos2.x, p);
-            curY = THREE.MathUtils.lerp(char.aislePos1.y, char.aislePos2.y, p);
-            curZ = THREE.MathUtils.lerp(char.aislePos1.z, char.aislePos2.z, p);
-            dirX = char.aislePos2.x - char.aislePos1.x;
-            dirZ = char.aislePos2.z - char.aislePos1.z;
-          } else {
-            // Bước 3: Từ lối đi bước vào ghế đích / bậc sân khấu
-            const p = (progress - 0.75) / 0.25;
-            curX = THREE.MathUtils.lerp(char.aislePos2.x, char.targetPos.x, p);
-            curY = THREE.MathUtils.lerp(char.aislePos2.y, char.targetPos.y, p);
-            curZ = THREE.MathUtils.lerp(char.aislePos2.z, char.targetPos.z, p);
-            dirX = char.targetPos.x - char.aislePos2.x;
-            dirZ = char.targetPos.z - char.aislePos2.z;
-          }
-
-          char.group.position.set(curX, curY, curZ);
-
-          // Xoay nhân vật hướng về phía đang bước đi
+          const travelled = progress * char.pathLength;
+          let segment = 1;
+          while (segment < char.pathLengths.length - 1 && travelled > char.pathLengths[segment]) segment++;
+          const from = char.waypoints[segment - 1];
+          const to = char.waypoints[segment];
+          const length = char.pathLengths[segment] - char.pathLengths[segment - 1];
+          const portion = length > 0 ? (travelled - char.pathLengths[segment - 1]) / length : 1;
+          char.group.position.lerpVectors(from, to, portion);
+          const z = char.group.position.z;
+          char.group.position.y = z < -4 ? 0.30 : z < -2 ? 0 : Math.min(9, Math.max(0, Math.floor((z + 2) / 2))) * 0.34;
+          const dirX = to.x - from.x;
+          const dirZ = to.z - from.z;
           if (Math.hypot(dirX, dirZ) > 0.05) {
-            char.group.rotation.y = Math.atan2(dirX, dirZ);
+            char.group.rotation.y = Math.atan2(-dirX, -dirZ);
           }
 
           // Vung 2 chân & 2 tay so le nhịp nhàng
@@ -716,12 +542,11 @@ export default function Cinema3DScene({
           char.legR.rotation.x = -Math.sin(walkCycle) * 0.65;
           char.armL.rotation.x = -Math.sin(walkCycle) * 0.5;
           char.armR.rotation.x = Math.sin(walkCycle) * 0.5;
-          char.torso.position.y = 1.05 + Math.abs(Math.sin(walkCycle * 2)) * 0.04;
+          char.body.position.y = char.hipHeight + Math.abs(Math.sin(walkCycle * 2)) * 0.035;
 
           if (progress >= 1) {
             char.isWalking = false;
             char.group.position.set(char.targetPos.x, char.targetPos.y, char.targetPos.z);
-            char.group.rotation.y = 0; // Quay mặt về phía màn hình
             char.setPose(char.targetPose);
           }
         }
@@ -731,12 +556,12 @@ export default function Cinema3DScene({
       activeStageGuys.forEach((guy, idx) => {
         if (!guy.isWalking) {
           // Giơ 2 tay quẩy lắc lư theo điệu nhạc
-          guy.armL.rotation.z = Math.PI * 0.75 + Math.sin(elapsed * 4 + idx) * 0.16;
-          guy.armR.rotation.z = -Math.PI * 0.75 - Math.sin(elapsed * 4 + idx) * 0.16;
+          guy.armL.rotation.z = -Math.PI * 0.76 + Math.sin(elapsed * 4 + idx) * 0.16;
+          guy.armR.rotation.z = Math.PI * 0.76 - Math.sin(elapsed * 4 + idx) * 0.16;
           guy.armL.rotation.x = Math.cos(elapsed * 3 + idx) * 0.18;
           guy.armR.rotation.x = Math.cos(elapsed * 3 + idx) * 0.18;
-          guy.group.position.y = 0.35 + Math.abs(Math.sin(elapsed * 4 + idx)) * 0.035;
-          guy.torso.rotation.y = Math.sin(elapsed * 2.5 + idx) * 0.1;
+          guy.group.position.y = 0.30 + Math.abs(Math.sin(elapsed * 4 + idx)) * 0.035;
+          guy.body.rotation.y = Math.sin(elapsed * 2.5 + idx) * 0.1;
         }
       });
 
@@ -769,6 +594,7 @@ export default function Cinema3DScene({
       if (rendererGL.domElement && container.contains(rendererGL.domElement)) {
         container.removeChild(rendererGL.domElement);
       }
+      models.dispose();
       rendererGL.dispose();
     };
   }, []);
