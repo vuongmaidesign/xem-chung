@@ -16,6 +16,7 @@ ORIGIN = 'https://vuongmaidesign.github.io'
 YT_STUB = r"""
 window.YT = { PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 },
   Player: function(id, options) {
+    if (!/^[\w-]{11}$/.test(options.videoId || '')) throw new Error('Invalid video id');
     let videoId = options.videoId, time = 0, state = 2;
     const event = value => { state = value; options.events.onStateChange({ data: value, target: this }); };
     this.loadVideoById = value => { videoId = value.videoId; time = value.startSeconds || 0; event(1); };
@@ -81,7 +82,7 @@ def run():
         host.get_by_role('button', name='Kiểm tra', exact=True).click()
         host.get_by_text('Smoke test video', exact=True).wait_for()
         host.get_by_role('button', name='Phát ngay bây giờ', exact=True).click()
-        host.wait_for_function("window.__testPlayer?.getVideoData().video_id === 'dQw4w9WgXcQ'")
+        host.wait_for_function("window.__testPlayer?.getVideoData().video_id === 'dQw4w9WgXcQ'", polling=100)
 
         guest = new_page()
         guest.goto(url, wait_until='domcontentloaded')
@@ -94,7 +95,7 @@ def run():
             raise
         guest.get_by_text('2 đang online', exact=True).wait_for()
         host.get_by_text('2 đang online', exact=True).wait_for()
-        guest.wait_for_function("window.__testPlayer?.getVideoData().video_id === 'dQw4w9WgXcQ'")
+        guest.wait_for_function("window.__testPlayer?.getVideoData().video_id === 'dQw4w9WgXcQ'", polling=100)
         chat = guest.get_by_placeholder('Nói gì với cả rạp đi...')
         chat.fill('browser shared chat')
         chat.press('Enter')

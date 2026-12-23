@@ -25,6 +25,9 @@ Chạy `npm test` để kiểm tra đồng bộ phòng và `npm run build` để
 Kiểm tra trình duyệt chạy nền (cần Python Playwright và Chromium):
 `python client/test/browserSync.py`. Bài này dùng MQTT thật và giả lập YouTube để
 kiểm tra lúc trình phát khởi tạo chậm, không xác nhận phát hình/tiếng YouTube thật.
+Để kiểm tra YouTube thật và xác nhận thời gian video tăng, chạy
+`python client/test/youtubePlayback.py`; thêm `--live` để kiểm tra bản đã phát hành
+trên GitHub Pages. Bài này giữ chính sách tự phát mặc định của trình duyệt.
 
 ### Dùng máy chủ Socket.IO riêng (tùy chọn)
 

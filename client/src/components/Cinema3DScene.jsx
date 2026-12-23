@@ -614,7 +614,7 @@ export default function Cinema3DScene({
     // KHỞI TẠO YOUTUBE PLAYER TRONG CSS3D SCREEN
     // =================================================================
     let checkInterval = setInterval(() => {
-      if (window.YT && window.YT.Player && document.getElementById('yt-exact-screen')) {
+      if (window.YT && window.YT.Player && latestRef.current.video?.id && document.getElementById('yt-exact-screen')) {
         clearInterval(checkInterval);
         checkInterval = null;
 
