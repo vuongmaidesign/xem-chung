@@ -79,7 +79,7 @@ setTimeout(()=>{host.disconnect();server.close();},120000);
             def new_page(name):
                 context = browser.new_context(viewport={'width': 1440, 'height': 900})
                 profile = {'id': 'test_a' if name == 'Khán giả A' else 'test_b', 'nickname': name, 'avatar': '🍿', 'color': '#93c5fd'}
-                context.add_init_script(FRAMES + 'if (!sessionStorage.getItem("cine86_session_user")) sessionStorage.setItem("cine86_session_user",' + json.dumps(json.dumps(profile)) + ');')
+                context.add_init_script('if (window === window.top) {' + FRAMES + 'if (!sessionStorage.getItem("cine86_session_user")) sessionStorage.setItem("cine86_session_user",' + json.dumps(json.dumps(profile)) + ');}')
                 context.route('**/iframe_api', lambda route: route.fulfill(body=stub, content_type='application/javascript'))
 
                 def local_build(route):

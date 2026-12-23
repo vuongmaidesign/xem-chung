@@ -50,7 +50,9 @@ def run(live=False, video='aqz-KE-bpKQ'):
         context = browser.new_context(viewport={'width': 1280, 'height': 720})
         # Keep the 3D scene's initialization and callbacks, without continuously
         # rendering the software WebGL cinema during this media test.
-        context.add_init_script('window.requestAnimationFrame = () => 0;' + INSTRUMENT)
+        # Pause only the app's WebGL loop; the external YouTube iframe must keep
+        # its own animation/event scheduling for a meaningful playback check.
+        context.add_init_script('if (window === window.top) {' + 'window.requestAnimationFrame = () => 0;' + INSTRUMENT + '}')
 
         def local_build(route):
             relative = unquote(urlparse(route.request.url).path).removeprefix('/xem-chung/')

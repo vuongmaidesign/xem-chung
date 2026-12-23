@@ -52,7 +52,7 @@ def run():
             contexts.append(context)
             # Exercise the scene's player callbacks without continuously rendering
             # two software WebGL cinemas on the test machine.
-            context.add_init_script('window.requestAnimationFrame = () => 0;')
+            context.add_init_script('if (window === window.top) window.requestAnimationFrame = () => 0;')
             context.route('**/iframe_api', lambda route: route.fulfill(body=YT_STUB, content_type='application/javascript'))
             context.route('**/oembed?**', lambda route: route.fulfill(json={'title': 'Smoke test video', 'author_name': 'Test'}))
 
