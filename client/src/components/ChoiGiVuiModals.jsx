@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import MemePreview from './MemePreview';
+import { CHARACTERS, getCharacter, normalizeCharacterId } from '../../../shared/characters.js';
 import { resolveRealtimeConfig } from '../services/realtimeConfig';
 import { parseYouTubeVideo } from '../services/youtubeVideo';
 import {
@@ -149,112 +151,75 @@ export function SendVideoModal({ isOpen, onClose, onAddVideo }) {
 // 2. MODAL TỦ ĐỒ (WARDROBE MODAL)
 // ==========================================
 export function WardrobeModal({ isOpen, onClose, currentProfile, onSaveProfile }) {
-  const [shirtColor, setShirtColor] = useState(currentProfile?.shirtColor || '#93c5fd');
+  const [shirtColor, setShirtColor] = useState(currentProfile?.color || '#93c5fd');
   const [gender, setGender] = useState(currentProfile?.gender || 'male');
   const [nickname, setNickname] = useState(currentProfile?.nickname || 'Khán giả');
+  const [characterId, setCharacterId] = useState(normalizeCharacterId(currentProfile?.characterId));
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setShirtColor(currentProfile?.color || '#93c5fd');
+    setGender(currentProfile?.gender || 'male');
+    setNickname(currentProfile?.nickname || 'Khán giả');
+    setCharacterId(normalizeCharacterId(currentProfile?.characterId));
+  }, [isOpen]);
   if (!isOpen) return null;
-
+  const selected = getCharacter(characterId);
   const SHIRTS = [
-    { name: 'Xanh nhạt', color: '#93c5fd' },
-    { name: 'Hồng phấn', color: '#fbcfe8' },
-    { name: 'Vàng kem', color: '#fef08a' },
-    { name: 'Xanh ngọc', color: '#a7f3d0' },
-    { name: 'Tím lavender', color: '#c4b5fd' },
-    { name: 'Olive neon', color: '#d8ef82' },
-    { name: 'Cam đào', color: '#fca5a5' },
-    { name: 'VIP Hoàng Gia', color: '#991b1b' },
+    { name: 'Xanh nhạt', color: '#93c5fd' }, { name: 'Hồng phấn', color: '#fbcfe8' },
+    { name: 'Vàng kem', color: '#fef08a' }, { name: 'Xanh ngọc', color: '#a7f3d0' },
+    { name: 'Tím lavender', color: '#c4b5fd' }, { name: 'Olive neon', color: '#d8ef82' },
+    { name: 'Cam đào', color: '#fca5a5' }, { name: 'VIP Hoàng Gia', color: '#991b1b' },
   ];
-
   const handleSave = () => {
-    onSaveProfile({
-      nickname: nickname.trim().slice(0, 15) || 'Khán giả',
-      color: shirtColor,
-      gender,
-    });
-    onClose();
+    if (onSaveProfile({ nickname: nickname.trim().slice(0, 15) || 'Khán giả', color: shirtColor,
+      gender, characterId }) !== false) onClose();
   };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-pop-in select-none">
-      <div className="room-drawer relative w-full max-w-sm p-6 flex flex-col gap-5 shadow-2xl">
-        <div className="flex items-center justify-between">
+      <div role="dialog" aria-label="Tủ đồ nhân vật" className="room-drawer relative w-full max-w-2xl max-h-[90vh] overflow-y-auto p-5 flex flex-col gap-4 shadow-2xl">
+        <div className="flex items-start justify-between gap-4">
           <div>
-            <h3 className="text-base font-bold text-white tracking-wide">
-              Một chút cá tính cho hàng ghế.
-            </h3>
-            <p className="text-xs text-[#8e9c80] mt-1">
-              Chọn áo và khung chat riêng. Mỗi bậc mở cả bộ, và giữ luôn các bậc thấp hơn.
-            </p>
+            <h3 className="text-base font-bold text-white">Chọn nhân vật của bạn</h3>
+            <p className="text-xs text-[#8e9c80] mt-1">Meme nhảy trong rạp và trên sân khấu. Cả phòng cùng nhìn thấy lựa chọn của bạn.</p>
           </div>
-          <button onClick={onClose} className="p-1 text-[#8e9c80] hover:text-white rounded">
-            <X size={18} />
-          </button>
+          <button onClick={onClose} aria-label="Đóng tủ đồ" className="p-1 text-[#8e9c80] hover:text-white"><X size={18} /></button>
         </div>
 
-        {/* Khung chat mẫu xem trước */}
-        <div className="p-4 rounded-xl bg-[#141815] border border-[#d6e5c6]/15 flex flex-col items-center gap-3">
-          <div className="bg-[#e8ede4] text-[#1c221a] px-3.5 py-1.5 rounded-2xl text-xs font-semibold shadow-md flex items-center gap-1.5">
-            <span>Phim này hay quá, cả rạp ơi!</span>
-            <Sparkles size={12} className="text-amber-500" />
-          </div>
-
-          {/* Nhân vật chibi xem trước */}
-          <div className="flex flex-col items-center">
-            <div className="w-8 h-8 rounded-full bg-[#ffdfc4] border-2 border-[#1f1916] relative">
-              <div className="absolute inset-x-0 top-0 h-4 bg-[#1f1916] rounded-t-full" />
-            </div>
-            <div
-              style={{ backgroundColor: shirtColor }}
-              className="w-10 h-7 rounded-md mt-0.5 border border-black/30 shadow-sm flex items-center justify-center text-[9px] font-bold text-black"
-            >
-              {nickname.slice(0, 4)}
-            </div>
-          </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {CHARACTERS.map(character => <button type="button" key={character.id}
+            aria-label={character.name} aria-pressed={characterId === character.id} disabled={!character.available}
+            onClick={() => setCharacterId(character.id)}
+            className={`relative rounded-xl border p-2 flex flex-col items-center gap-1 transition-colors ${characterId === character.id
+              ? 'border-[#d8ef82] bg-[#d8ef82]/10' : 'border-[#d6e5c6]/15 bg-[#141b17] hover:border-[#d8ef82]/50'} disabled:opacity-40 disabled:cursor-not-allowed`}>
+            {character.kind === 'gif' ? <MemePreview character={character} className="h-24 w-full" />
+              : <div className="h-24 w-full flex items-center justify-center text-4xl">
+                {character.kind === 'classic' ? '🧍' : character.id === 'dancing-cat-3d' ? '🐈' : '🧽'}
+              </div>}
+            <span className="text-[11px] font-bold text-white text-center">{character.name}</span>
+            <span className="text-[9px] text-[#9dad8d]">{!character.available ? 'Chờ file 3D' : character.kind === 'gif' ? 'GIF động' : 'Đổi màu áo'}</span>
+            {characterId === character.id && <Check size={14} className="absolute top-2 right-2 text-[#d8ef82]" />}
+          </button>)}
         </div>
 
-        <div className="space-y-3">
-          <div>
-            <label className="text-[10px] font-mono uppercase text-[#8e9c80] block mb-1">
-              Tên / Biệt danh hiển thị:
-            </label>
-            <input
-              type="text"
-              value={nickname}
-              onChange={(e) => setNickname(e.target.value)}
-              maxLength={15}
-              className="w-full bg-[#151a17] border border-[#d6e5c6]/20 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#d8ef82]"
-            />
-          </div>
+        {selected.source && <div className="text-[10px] text-[#9dad8d] flex items-center justify-between gap-3">
+          <span>Nguồn: {selected.author}</span>
+          <a href={selected.source} target="_blank" rel="noreferrer" className="text-[#d8ef82] underline">Xem bản gốc</a>
+        </div>}
+        <div className="text-[10px] text-[#8e9c80]">Hai mẫu 3D đang chờ file từ Sketchfab. Các GIF động đã có sẵn để chọn.</div>
 
-          <div>
-            <label className="text-[10px] font-mono uppercase text-[#8e9c80] block mb-1.5">
-              Chọn màu áo của bạn:
-            </label>
-            <div className="grid grid-cols-4 gap-2">
-              {SHIRTS.map((item) => (
-                <button
-                  key={item.color}
-                  onClick={() => setShirtColor(item.color)}
-                  style={{ backgroundColor: item.color }}
-                  className={`py-2 rounded-xl text-[10px] font-bold text-gray-900 border transition-all ${
-                    shirtColor === item.color
-                      ? 'border-white scale-105 shadow-md ring-2 ring-white/50'
-                      : 'border-transparent opacity-80 hover:opacity-100'
-                  }`}
-                >
-                  {item.name}
-                </button>
-              ))}
-            </div>
-          </div>
+        <div>
+          <label htmlFor="wardrobe-nickname" className="text-[10px] font-mono uppercase text-[#8e9c80] block mb-1">Tên / Biệt danh hiển thị:</label>
+          <input id="wardrobe-nickname" type="text" value={nickname} onChange={event => setNickname(event.target.value)} maxLength={15}
+            className="w-full bg-[#151a17] border border-[#d6e5c6]/20 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#d8ef82]" />
         </div>
-
-        <button
-          onClick={handleSave}
-          className="w-full py-2.5 rounded-xl bg-[#d8ef82] hover:bg-[#e1f8b1] text-[#090e0b] font-bold text-xs uppercase tracking-wider shadow-md shadow-[#d8ef82]/20 transition-all"
-        >
-          Lưu cá tính & Ra rạp xem phim
+        <div>
+          <label className="text-[10px] font-mono uppercase text-[#8e9c80] block mb-1.5">{selected.kind === 'classic' ? 'Màu áo của bạn:' : 'Màu vòng sân khấu:'}</label>
+          <div className="grid grid-cols-4 gap-2">{SHIRTS.map(item => <button type="button" key={item.color} onClick={() => setShirtColor(item.color)}
+            style={{ backgroundColor: item.color }} className={`py-2 rounded-xl text-[10px] font-bold text-gray-900 border ${shirtColor === item.color ? 'border-white ring-2 ring-white/40' : 'border-transparent opacity-80'}`}>{item.name}</button>)}</div>
+        </div>
+        <button onClick={handleSave} className="w-full py-2.5 rounded-xl bg-[#d8ef82] hover:bg-[#e1f8b1] text-[#090e0b] font-bold text-xs uppercase tracking-wider">
+          Lưu nhân vật & Vào rạp
         </button>
       </div>
     </div>

@@ -50,12 +50,12 @@ io.on('connection', (socket) => {
   let currentRoomId = null;
 
   // Tham gia phòng
-  socket.on('join-room', ({ roomId, nickname, avatar, color }) => {
+  socket.on('join-room', ({ roomId, nickname, avatar, color, characterId }) => {
     const cleanRoomId = (roomId || 'phong-01').toLowerCase().trim();
     currentRoomId = cleanRoomId;
     socket.join(cleanRoomId);
 
-    const { room, user } = roomManager.addUser(cleanRoomId, socket.id, { nickname, avatar, color });
+    const { room, user } = roomManager.addUser(cleanRoomId, socket.id, { nickname, avatar, color, characterId });
 
     // Gửi state đầy đủ cho người mới vào
     socket.emit('room-state', roomManager.getRoomState(cleanRoomId));

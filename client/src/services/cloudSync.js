@@ -1,5 +1,6 @@
 import mqtt from 'mqtt';
 import { parseYouTubeVideo } from './youtubeVideo.js';
+import { normalizeCharacterId } from '../../../shared/characters.js';
 
 const DEFAULT_VIDEO = {
   id: 'JGwWNGJdvx8', title: 'Ed Sheeran - Shape of You (Official Music Video)',
@@ -20,7 +21,7 @@ export class CloudRoomSync {
     this.roomId = String(roomId || '01').trim().toLowerCase();
     this.topic = `cine86/rooms/v4/${encodeURIComponent(this.roomId)}`;
     this.id = `${myUser.id}_${Math.random().toString(36).slice(2, 10)}`;
-    this.myUser = { ...myUser, id: this.id };
+    this.myUser = { ...myUser, id: this.id, characterId: normalizeCharacterId(myUser.characterId) };
     this.joinedAt = Date.now();
     this.listeners = new Map();
     this.peers = new Map();
@@ -117,7 +118,7 @@ export class CloudRoomSync {
     if (!this.state || this.state.users.some(user => user.id === profile.id)) return;
     const seat = this.state.seats.find(item => !item.occupiedBy);
     if (seat) seat.occupiedBy = profile.id;
-    this.state.users.push({ ...profile, seatId: seat?.id || null, isStage: false });
+    this.state.users.push({ ...profile, characterId: normalizeCharacterId(profile.characterId), seatId: seat?.id || null, isStage: false });
   }
 
   snapshot() {
@@ -213,6 +214,7 @@ export class CloudRoomSync {
   emit(event, payload = {}) {
     if (event === 'join-room') {
       Object.assign(this.myUser, { nickname: payload.nickname, avatar: payload.avatar, color: payload.color });
+      this.myUser.characterId = normalizeCharacterId(payload.characterId);
       return this;
     }
     if (!this.connected) {
@@ -223,6 +225,7 @@ export class CloudRoomSync {
       for (const key of ['nickname', 'avatar', 'color', 'gender']) {
         if (typeof payload[key] === 'string') this.myUser[key] = payload[key];
       }
+      if (payload.characterId !== undefined) this.myUser.characterId = normalizeCharacterId(payload.characterId);
     }
     if (this.isHost) this.applyCommand(this.id, event, payload);
     else this.publish({ type: 'command', commandId: `${this.id}_${Date.now()}_${Math.random()}`, event, payload });
@@ -294,6 +297,7 @@ export class CloudRoomSync {
         for (const key of ['nickname', 'avatar', 'color', 'gender']) {
           if (typeof payload[key] === 'string') user[key] = payload[key];
         }
+        if (payload.characterId !== undefined) user.characterId = normalizeCharacterId(payload.characterId);
         break;
       case 'send-message': {
         const text = String(payload.text || '').trim().slice(0, 300);

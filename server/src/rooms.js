@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { normalizeCharacterId } from '../../shared/characters.js';
 
 // Khởi tạo sơ đồ rạp 10 hàng ghế (A đến J), mỗi hàng 10 ghế (tổng cộng chuẩn 100 ghế như choigivui.com)
 export function createDefaultSeats() {
@@ -167,6 +168,7 @@ export class RoomManager {
       nickname: profile.nickname || `Khán giả_${socketId.slice(0, 4)}`,
       avatar: profile.avatar || '🍿',
       color: profile.color || '#93c5fd',
+      characterId: normalizeCharacterId(profile.characterId),
       seatId: assignedSeatId,
       isStage: false,
       isHost: room.hostId === socketId,
@@ -197,6 +199,7 @@ export class RoomManager {
     if (profile.nickname) user.nickname = profile.nickname;
     if (profile.avatar) user.avatar = profile.avatar;
     if (profile.color) user.color = profile.color;
+    if (profile.characterId !== undefined) user.characterId = normalizeCharacterId(profile.characterId);
     return user;
   }
 

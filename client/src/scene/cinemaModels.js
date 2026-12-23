@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { getCharacter } from '../../../shared/characters.js';
+import { loadGifCharacter } from './gifCharacters.js';
 
 // The screen is at -Z. Seats and seated viewers face -Z; performers face +Z.
 // Model origins sit on the floor, directly under the seat's hip position.
-export function createCinemaModels({ getMat, createNameTagTexture }) {
+export function createCinemaModels({ getMat, createNameTagTexture, onCharacterError }) {
   const rounded = (width, height, depth, radius = 0.07) =>
     new RoundedBoxGeometry(width, height, depth, 2, radius);
   const shapes = {
@@ -66,7 +68,7 @@ export function createCinemaModels({ getMat, createNameTagTexture }) {
     return group;
   }
 
-  function createCharacter({ color = '#93c5fd', name, isMe, isStage, isSeated }) {
+  function createCharacter({ color = '#93c5fd', name, isMe, isStage, isSeated, characterId = 'classic' }) {
     const group = new THREE.Group();
     group.name = `viewer-${name}`;
     group.userData.kind = 'cinema-viewer';
@@ -127,11 +129,41 @@ export function createCinemaModels({ getMat, createNameTagTexture }) {
     const ring = part(group, 'ring', ringMaterial, [0, 0.025, 0]);
     ring.rotation.x = -Math.PI / 2;
 
+    const memeMaterial = new THREE.SpriteMaterial({ transparent: true, alphaTest: 0.05, depthWrite: false, toneMapped: false });
+    const meme = new THREE.Sprite(memeMaterial);
+    meme.name = 'meme-character';
+    meme.center.set(0.5, 0);
+    meme.visible = false;
+    group.add(meme);
+    const memeNameMaterial = new THREE.SpriteMaterial({ transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+    const memeName = new THREE.Sprite(memeNameMaterial);
+    memeName.name = 'meme-name';
+    memeName.scale.set(1.05, 0.28, 1);
+    memeName.visible = false;
+    group.add(memeName);
+    let gifAsset = null, selectedId = null, requestId = 0, disposed = false;
+
     const character = {
       group, body, torso, ring,
       armL: arms[0].shoulder, armR: arms[1].shoulder,
       legL: legs[0].hip, legR: legs[1].hip,
       pose: null, hipHeight: 1.04,
+      isMeme: false,
+      refreshVisuals() {
+        this.isMeme = Boolean(gifAsset);
+        body.visible = backBadge.visible = legs[0].hip.visible = legs[1].hip.visible = !this.isMeme;
+        meme.visible = memeName.visible = this.isMeme;
+        group.userData.characterId = selectedId;
+        group.userData.assetReady = this.isMeme;
+        if (!gifAsset) return;
+        const seated = this.pose === 'seated';
+        const ratio = gifAsset.width / gifAsset.height;
+        const height = Math.min(seated ? 1.65 : 2.4, (seated ? 1.20 : 2.6) / ratio);
+        const foot = seated ? Math.max(0.55, 1.95 - height) : 0;
+        meme.scale.set(height * ratio, height, 1);
+        meme.position.set(0, foot, 0.05);
+        memeName.position.set(0, foot + height + 0.16, 0.05);
+      },
       setPose(pose) {
         this.pose = pose;
         group.userData.pose = pose;
@@ -152,27 +184,54 @@ export function createCinemaModels({ getMat, createNameTagTexture }) {
           elbow.rotation.set(seated ? 1.01 : 0.12, 0, 0);
         }
         if (pose !== 'walking') group.rotation.y = pose === 'stage' ? Math.PI : 0;
+        this.refreshVisuals();
       },
-      updateAppearance({ color: nextColor, name: nextName, isMe: nextIsMe }) {
+      updateAppearance({ color: nextColor, name: nextName, isMe: nextIsMe, characterId: nextId = 'classic' }) {
         shirt.color.set(nextColor);
         ringMaterial.color.set(nextColor);
         if (labelName !== nextName || labelIsMe !== nextIsMe) {
           labelMaterial.map?.dispose();
           labelMaterial.map = createNameTagTexture(nextName, nextIsMe);
           labelMaterial.needsUpdate = true;
+          memeNameMaterial.map = labelMaterial.map;
+          memeNameMaterial.needsUpdate = true;
           labelName = nextName;
           labelIsMe = nextIsMe;
         }
+        const choice = getCharacter(nextId);
+        if (selectedId !== choice.id) {
+          selectedId = choice.id;
+          const token = ++requestId;
+          if (gifAsset) gifAsset.worldUsers--;
+          gifAsset = null;
+          this.refreshVisuals();
+          if (choice.kind === 'gif') loadGifCharacter(choice.id).then(asset => {
+            if (disposed || token !== requestId) return;
+            gifAsset = asset;
+            gifAsset.worldUsers++;
+            memeMaterial.map = asset.texture;
+            memeMaterial.needsUpdate = true;
+            this.refreshVisuals();
+          }).catch(error => {
+            if (!disposed && token === requestId) onCharacterError?.(`${error.message}. Đang hiện nhân vật 3D mặc định.`);
+          });
+        }
       },
       dispose() {
+        if (disposed) return;
+        disposed = true;
+        requestId++;
+        if (gifAsset) gifAsset.worldUsers--;
         shirt.dispose();
         ringMaterial.dispose();
         labelMaterial.map?.dispose();
         labelMaterial.dispose();
+        memeMaterial.dispose();
+        memeNameMaterial.dispose();
         characters.delete(this);
       },
     };
-    character.updateAppearance({ color, name, isMe });
+    character.updateAppearance({ color, name, isMe, characterId });
     character.setPose(isStage ? 'stage' : isSeated ? 'seated' : 'walking');
     characters.add(character);
     return character;

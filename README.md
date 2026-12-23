@@ -41,6 +41,27 @@ Chạy qua IP LAN hoặc tên miền của máy chủ Node.js sẽ dùng Socket.
 không tự chuyển sang phòng MQTT khác khi mất kết nối. Chế độ Vite dev tự chuyển
 tiếp `/socket.io` và `/api` về cổng 4000.
 
+### Nhân vật meme
+
+Mở **Tủ đồ**, chọn Khá Bảnh múa quạt, mèo OIIA, nhóm mèo nhảy hoặc SpongeBob,
+rồi bấm **Lưu nhân vật & Vào rạp**. Lựa chọn được lưu trong phiên trình duyệt và
+đồng bộ cho mọi người cùng phòng, cả ở ghế lẫn trên sân khấu. Có thể chọn lại
+**Nhân vật 3D** để trở về mô hình thường và đổi màu áo.
+
+GIF được đóng gói cùng website. Mỗi mẫu được giải mã một lần, dùng chung khung
+hình/texture giữa những người chọn cùng meme; giới hạn cạnh 240 pixel và chỉ cập
+nhật texture đang được dùng trong rạp. Nền xanh của Khá Bảnh được loại khi hiển thị.
+Nguồn và người đăng được ghi trong [characters/ATTRIBUTION.md](client/public/characters/ATTRIBUTION.md).
+
+Hai lựa chọn **Mèo nhảy 3D** và **SpongeBob 3D** hiện bị vô hiệu hóa và ghi rõ
+**Chờ file 3D**, vì chưa có file tải được cấp quyền từ Sketchfab. Chúng không được
+gán sang GIF dưới tên 3D. Khi cập nhật, mọi người tải lại trang để cùng dùng bản mới.
+
+Kiểm tra giao diện và đồng bộ nhân vật bằng Python Playwright:
+`python client/test/memeSync.py <thư-mục-ảnh-kiểm-tra>`; thêm `--live` để kiểm tra
+bản đã phát hành. Bài này chạy hai phiên trình duyệt nền qua MQTT thật, thử đủ
+bốn lựa chọn, vào sân khấu, tải lại trang và quay về nhân vật thường.
+
 ---
 
 ## ✨ Tính Năng Nổi Bật

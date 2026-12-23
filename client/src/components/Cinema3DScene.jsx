@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { CSS3DRenderer, CSS3DObject } from 'three/examples/jsm/renderers/CSS3DRenderer.js';
 import { createCinemaModels } from '../scene/cinemaModels';
+import { updateGifCharacters } from '../scene/gifCharacters';
 
 export default function Cinema3DScene({
   video,
@@ -17,6 +18,7 @@ export default function Cinema3DScene({
   onSelectSeat,
   isStandingOnStage = false,
   myProfile,
+  onCharacterError,
 }) {
   const containerRef = useRef(null);
   const playerRef = useRef(null);
@@ -26,7 +28,7 @@ export default function Cinema3DScene({
   const [isPlayerReady, setIsPlayerReady] = useState(false);
   const latestRef = useRef(null);
   latestRef.current = { video, playback, volume, isMuted, onSyncAction, onVideoEnded, canControl,
-    currentUserId, myProfile };
+    currentUserId, myProfile, onCharacterError };
 
   // Refs để cập nhật động khi users hoặc seats thay đổi mà không re-render Three.js canvas
   const updateAudienceRef = useRef(null);
@@ -243,6 +245,7 @@ export default function Cinema3DScene({
     const models = createCinemaModels({
       getMat,
       createNameTagTexture: (name, isMe) => createNameTagTexture(name, isMe),
+      onCharacterError: message => latestRef.current.onCharacterError?.(message),
     });
     const seatMap = new Map();
     const seatPlacements = [];
@@ -381,13 +384,14 @@ export default function Cinema3DScene({
             isMe,
             isStage: onStage,
             isSeated,
+            characterId: u.characterId,
           });
 
           char.group.position.set(targetX, targetY, targetZ);
           audienceGroup.add(char.group);
           charactersMap.set(u.id, char);
         } else {
-          char.updateAppearance({ color: u.color || '#93c5fd', name: displayName, isMe });
+          char.updateAppearance({ color: u.color || '#93c5fd', name: displayName, isMe, characterId: u.characterId });
           const alreadyWalkingThere = char.isWalking && char.targetPose === targetPose &&
             Math.hypot(targetX - char.targetPos.x, targetZ - char.targetPos.z) < 0.1;
           if (!alreadyWalkingThere) {
@@ -512,6 +516,7 @@ export default function Cinema3DScene({
       animationFrameId = requestAnimationFrame(animate);
       const elapsed = clock.getElapsedTime();
       const now = performance.now();
+      updateGifCharacters(Date.now());
 
       discoMesh.rotation.y += 0.005;
 
@@ -555,6 +560,7 @@ export default function Cinema3DScene({
       // 2. ANIMATION NGƯỜI TRÊN SÂN KHẤU (CHEERING & DANCING \o/)
       activeStageGuys.forEach((guy, idx) => {
         if (!guy.isWalking) {
+          if (guy.isMeme) { guy.group.position.y = 0.30; return; }
           // Giơ 2 tay quẩy lắc lư theo điệu nhạc
           guy.armL.rotation.z = -Math.PI * 0.76 + Math.sin(elapsed * 4 + idx) * 0.16;
           guy.armR.rotation.z = Math.PI * 0.76 - Math.sin(elapsed * 4 + idx) * 0.16;

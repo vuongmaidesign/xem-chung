@@ -289,9 +289,10 @@ export default function App() {
   };
   const handleSaveProfile = newProfile => {
     const updated = { ...profile, ...newProfile, id: profile.id };
+    if (!sendAction('update-profile', updated)) return false;
     setProfile(updated);
     sessionStorage.setItem('cine86_session_user', JSON.stringify(updated));
-    sendAction('update-profile', updated);
+    return true;
   };
   const handleCopyLink = async () => {
     const link = new URL(window.location.href);
@@ -341,6 +342,7 @@ export default function App() {
           onSelectSeat={handleSelectSeat}
           isStandingOnStage={isStandingOnStage}
           myProfile={profile}
+          onCharacterError={setConnectionError}
         />
       </div>
 

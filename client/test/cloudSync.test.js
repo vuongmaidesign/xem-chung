@@ -40,8 +40,8 @@ function createBroker() {
   };
 }
 
-function createRoom(t, connect, roomId = 'test', id = 'user') {
-  const room = new CloudRoomSync({ roomId, myUser: { id, nickname: id, avatar: '🍿' },
+function createRoom(t, connect, roomId = 'test', id = 'user', characterId = 'classic') {
+  const room = new CloudRoomSync({ roomId, myUser: { id, nickname: id, avatar: '🍿', characterId },
     connect, discoveryMs: 35, heartbeatMs: 50, peerTimeoutMs: 500 });
   room.on('room-state', state => { room.observed = state; });
   room.on('heartbeat-sync', playback => { room.heartbeat = playback; });
@@ -175,4 +175,27 @@ test('a returning former host adopts changes made during its disconnect', async 
   await waitFor(() => host.connected && host.observed.currentVideo.id === 'aqz-KE-bpKQ');
   assert.equal(host.isHost, false);
   assert.equal(host.hostId, guest.id);
+});
+
+test('meme choices synchronize, survive host handover and can return to classic', async t => {
+  const connect = createBroker();
+  const host = createRoom(t, connect, 'memes', 'host');
+  await waitFor(() => host.connected);
+  const guest = createRoom(t, connect, 'memes', 'guest', 'oiia-cat');
+  await waitFor(() => guest.connected);
+  assert.equal(host.state.users.find(user => user.id === guest.id).characterId, 'oiia-cat');
+  guest.emit('update-profile', { characterId: 'kha-banh', nickname: 'Dancer' });
+  await waitFor(() => host.state.users.find(user => user.id === guest.id).characterId === 'kha-banh');
+  const late = createRoom(t, connect, 'memes', 'late', 'spongebob-gif');
+  await waitFor(() => late.connected);
+  assert.equal(late.observed.users.find(user => user.id === guest.id).characterId, 'kha-banh');
+  guest.emit('toggle-stage', { isStage: true });
+  await waitFor(() => late.observed.users.find(user => user.id === guest.id).isStage);
+  host.disconnect();
+  await waitFor(() => guest.isHost);
+  assert.equal(guest.observed.users.find(user => user.id === late.id).characterId, 'spongebob-gif');
+  guest.emit('update-profile', { characterId: 'classic' });
+  await waitFor(() => late.observed.users.find(user => user.id === guest.id).characterId === 'classic');
+  late.emit('update-profile', { characterId: 'https://untrusted.example/character.gif' });
+  await waitFor(() => guest.state.users.find(user => user.id === late.id).characterId === 'classic');
 });
