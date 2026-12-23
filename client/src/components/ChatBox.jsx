@@ -24,8 +24,7 @@ export default function ChatBox({
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!inputText.trim()) return;
-    onSendMessage(inputText);
-    setInputText('');
+    if (onSendMessage(inputText) !== false) setInputText('');
   };
 
   return (

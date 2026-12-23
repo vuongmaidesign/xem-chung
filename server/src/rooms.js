@@ -268,8 +268,9 @@ export class RoomManager {
       room.playback.currentTime = typeof time === 'number' ? time : room.playback.currentTime;
       room.playback.lastUpdatedAt = Date.now();
     } else if (action === 'pause') {
+      const currentTime = this.calculateCurrentTime(room.playback);
       room.playback.isPlaying = false;
-      room.playback.currentTime = typeof time === 'number' ? time : this.calculateCurrentTime(room.playback);
+      room.playback.currentTime = typeof time === 'number' ? time : currentTime;
       room.playback.lastUpdatedAt = Date.now();
     } else if (action === 'seek') {
       room.playback.currentTime = time;

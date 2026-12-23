@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { CSS3DRenderer, CSS3DObject } from 'three/examples/jsm/renderers/CSS3DRenderer.js';
 
@@ -9,6 +9,7 @@ export default function Cinema3DScene({
   isMuted = false,
   onSyncAction,
   onVideoEnded,
+  canControl = false,
   seats = [],
   users = [],
   currentUserId,
@@ -20,7 +21,11 @@ export default function Cinema3DScene({
   const playerRef = useRef(null);
   const isSyncingRef = useRef(false);
   const suppressSyncUntilRef = useRef(0);
-  const currentVideoIdRef = useRef(video?.id);
+  const currentVideoIdRef = useRef(null);
+  const [isPlayerReady, setIsPlayerReady] = useState(false);
+  const latestRef = useRef(null);
+  latestRef.current = { video, playback, volume, isMuted, onSyncAction, onVideoEnded, canControl,
+    currentUserId, myProfile };
 
   // Refs để cập nhật động khi users hoặc seats thay đổi mà không re-render Three.js canvas
   const updateAudienceRef = useRef(null);
@@ -478,10 +483,10 @@ export default function Cinema3DScene({
       if (currentAudience.length === 0) {
         currentAudience = [
           {
-            id: currentUserId || 'me',
-            nickname: myProfile?.nickname || 'Bạn',
-            color: myProfile?.color || '#93c5fd',
-            avatar: myProfile?.avatar || '🍿',
+            id: latestRef.current.currentUserId || 'me',
+            nickname: latestRef.current.myProfile?.nickname || 'Bạn',
+            color: latestRef.current.myProfile?.color || '#93c5fd',
+            avatar: latestRef.current.myProfile?.avatar || '🍿',
             seatId: 'A5',
             isStage: stageStatus,
           },
@@ -501,12 +506,12 @@ export default function Cinema3DScene({
       activeStageGuys.length = 0;
 
       // Tính vị trí sân khấu
-      const stageUsers = currentAudience.filter(u => (u.id === currentUserId && stageStatus) || Boolean(u.isStage));
+      const stageUsers = currentAudience.filter(u => (u.id === latestRef.current.currentUserId && stageStatus) || Boolean(u.isStage));
       const nStage = stageUsers.length;
 
       // Cập nhật hoặc tạo mới nhân vật cho từng user
       currentAudience.forEach((u) => {
-        const isMe = (u.id === currentUserId || u.id === 'me');
+        const isMe = (u.id === latestRef.current.currentUserId || u.id === 'me');
         const onStage = isMe ? stageStatus : Boolean(u.isStage);
 
         let targetX = 0, targetY = 0, targetZ = 0;
@@ -616,9 +621,9 @@ export default function Cinema3DScene({
         playerRef.current = new window.YT.Player('yt-exact-screen', {
           height: '100%',
           width: '100%',
-          videoId: video ? video.id : 'JGwWNGJdvx8',
+          videoId: latestRef.current.video?.id,
           playerVars: {
-            autoplay: 1,
+            autoplay: 0,
             controls: 0, // TẮT HẲN DẤU PAUSE VÀ THANH PROGRESS BAR CỦA YOUTUBE
             disablekb: 1,
             fs: 0,
@@ -630,28 +635,23 @@ export default function Cinema3DScene({
           },
           events: {
             onReady: (event) => {
-              if (video?.id && video.id !== 'JGwWNGJdvx8') {
-                event.target.loadVideoById({
-                  videoId: video.id,
-                  startSeconds: playback?.currentTime || 0,
-                });
-              }
-              event.target.setVolume(volume);
-              if (isMuted) event.target.mute();
-              if (playback?.currentTime) event.target.seekTo(playback.currentTime, true);
-              if (playback?.isPlaying !== false) event.target.playVideo();
+              const latest = latestRef.current;
+              event.target.setVolume(latest.volume);
+              if (latest.isMuted) event.target.mute();
+              setIsPlayerReady(true);
             },
             onStateChange: (event) => {
+              const latest = latestRef.current;
+              if (!latest.canControl) return;
               if (event.data === window.YT.PlayerState.ENDED) {
-                suppressSyncUntilRef.current = Date.now() + 3000;
-                if (onVideoEnded) onVideoEnded();
+                latest.onVideoEnded?.();
                 return;
               }
-              if (isSyncingRef.current) return;
+              if (isSyncingRef.current || Date.now() < suppressSyncUntilRef.current) return;
               if (event.data === window.YT.PlayerState.PLAYING) {
-                if (onSyncAction) onSyncAction('play', event.target.getCurrentTime());
+                latest.onSyncAction?.('play', event.target.getCurrentTime());
               } else if (event.data === window.YT.PlayerState.PAUSED) {
-                if (onSyncAction) onSyncAction('pause', event.target.getCurrentTime());
+                latest.onSyncAction?.('pause', event.target.getCurrentTime());
               }
             },
           },
@@ -780,79 +780,38 @@ export default function Cinema3DScene({
     }
   }, [users, seats, isStandingOnStage, currentUserId, myProfile]);
 
-  // Xử lý đổi video hoặc Replay
+  // Apply the latest room snapshot after the IFrame API is ready as well as on
+  // subsequent updates. An early room response must not be lost while YT loads.
   useEffect(() => {
-    if (!playerRef.current || !video?.id) return;
-
-    if (currentVideoIdRef.current === video.id) {
-      if (playback?.currentTime === 0) {
-        isSyncingRef.current = true;
-        suppressSyncUntilRef.current = Date.now() + 2500;
-        playerRef.current.seekTo(0, true);
-        playerRef.current.playVideo();
-        setTimeout(() => { isSyncingRef.current = false; }, 500);
+    const player = playerRef.current;
+    if (!isPlayerReady || !player || !video?.id) return;
+    isSyncingRef.current = true;
+    const changedVideo = currentVideoIdRef.current !== video.id;
+    const time = playback?.currentTime || 0;
+    if (changedVideo) {
+      currentVideoIdRef.current = video.id;
+      suppressSyncUntilRef.current = Date.now() + 800;
+      if (playback?.isPlaying) player.loadVideoById({ videoId: video.id, startSeconds: time });
+      else player.cueVideoById({ videoId: video.id, startSeconds: time });
+    } else {
+      const localTime = player.getCurrentTime?.() || 0;
+      if (Math.abs(localTime - time) > 2.5 || (time === 0 && localTime > 0.5)) {
+        player.seekTo(time, true);
       }
-      return;
+      const state = player.getPlayerState?.();
+      if (playback?.isPlaying && state !== 1 && state !== 3) player.playVideo();
+      else if (!playback?.isPlaying && state === 1) player.pauseVideo();
     }
+    const timer = setTimeout(() => { isSyncingRef.current = false; }, 800);
+    return () => clearTimeout(timer);
+  }, [isPlayerReady, video?.id, playback?.isPlaying, playback?.currentTime, playback?.lastUpdatedAt]);
 
-    currentVideoIdRef.current = video.id;
-    if (playerRef.current.loadVideoById) {
-      isSyncingRef.current = true;
-      suppressSyncUntilRef.current = Date.now() + 2500;
-      playerRef.current.loadVideoById({
-        videoId: video.id,
-        startSeconds: playback?.currentTime || 0,
-      });
-      setTimeout(() => {
-        if (playback?.isPlaying) playerRef.current?.playVideo();
-        isSyncingRef.current = false;
-      }, 600);
-    }
-  }, [video?.id, playback?.currentTime]);
-
-  // Âm lượng
   useEffect(() => {
-    if (!playerRef.current) return;
+    if (!isPlayerReady || !playerRef.current?.setVolume) return;
+    playerRef.current.setVolume(volume);
     if (isMuted) playerRef.current.mute();
-    else {
-      playerRef.current.unMute();
-      playerRef.current.setVolume(volume);
-    }
-  }, [volume, isMuted]);
-
-  // Đồng bộ Play/Pause và Seek thời gian với phòng
-  useEffect(() => {
-    if (!playerRef.current || !playerRef.current.getPlayerState) return;
-    if (Date.now() < suppressSyncUntilRef.current) return;
-
-    const currentLocalTime = playerRef.current.getCurrentTime ? playerRef.current.getCurrentTime() : 0;
-    const timeDiff = Math.abs(currentLocalTime - (playback?.currentTime || 0));
-
-    if (timeDiff > 2.5 && playback?.currentTime !== undefined) {
-      isSyncingRef.current = true;
-      playerRef.current.seekTo(playback.currentTime, true);
-      setTimeout(() => {
-        isSyncingRef.current = false;
-      }, 400);
-    }
-
-    try {
-      const state = playerRef.current.getPlayerState();
-      if (playback?.isPlaying && state !== 1 && state !== 3) {
-        isSyncingRef.current = true;
-        playerRef.current.playVideo();
-        setTimeout(() => {
-          isSyncingRef.current = false;
-        }, 400);
-      } else if (!playback?.isPlaying && state === 1) {
-        isSyncingRef.current = true;
-        playerRef.current.pauseVideo();
-        setTimeout(() => {
-          isSyncingRef.current = false;
-        }, 400);
-      }
-    } catch (e) {}
-  }, [playback?.isPlaying, playback?.currentTime]);
+    else playerRef.current.unMute();
+  }, [isPlayerReady, volume, isMuted]);
 
   return (
     <div className="relative w-full h-full overflow-hidden select-none bg-[#121313]">

@@ -1,447 +1,353 @@
 import mqtt from 'mqtt';
+import { parseYouTubeVideo } from './youtubeVideo.js';
 
-// Cloud Realtime Engine cho 86 Cinema (Chạy mượt 100% trên GitHub Pages & Mọi trình duyệt)
-// Sử dụng MQTT qua Secure WebSocket (wss://broker.emqx.io:8084/mqtt)
+const DEFAULT_VIDEO = {
+  id: 'JGwWNGJdvx8', title: 'Ed Sheeran - Shape of You (Official Music Video)',
+  author: 'Ed Sheeran', url: 'https://www.youtube.com/watch?v=JGwWNGJdvx8',
+};
+
+const seats = () => Array.from({ length: 100 }, (_, index) => ({
+  id: `${String.fromCharCode(65 + Math.floor(index / 10))}${index % 10 + 1}`,
+  row: String.fromCharCode(65 + Math.floor(index / 10)), number: index % 10 + 1,
+  rowIndex: Math.floor(index / 10), occupiedBy: null,
+}));
+
+// A single elected host owns the room. Guests send commands instead of overwriting
+// the room with their own local React state. The API matches the Socket.IO client.
 export class CloudRoomSync {
-  constructor({
-    roomId,
-    myUser,
-    onStateUpdate,
-    onUserJoined,
-    onUserLeft,
-    onSeatsUpdated,
-    onVideoChanged,
-    onSyncPlayback,
-    onQueueUpdated,
-    onVoteSkipUpdated,
-    onMessage,
-    onReaction,
-  }) {
-    this.roomId = (roomId || '01').toLowerCase().replace(/[^a-z0-9]/g, '');
-    this.topic = `cine86/rooms/v3/${this.roomId}`;
-    this.myUser = { ...myUser };
-    this.clientId = `c86_${myUser.id}_${Math.random().toString(36).substring(2, 7)}`;
-
-    this.onStateUpdate = onStateUpdate;
-    this.onUserJoined = onUserJoined;
-    this.onUserLeft = onUserLeft;
-    this.onSeatsUpdated = onSeatsUpdated;
-    this.onVideoChanged = onVideoChanged;
-    this.onSyncPlayback = onSyncPlayback;
-    this.onQueueUpdated = onQueueUpdated;
-    this.onVoteSkipUpdated = onVoteSkipUpdated;
-    this.onMessage = onMessage;
-    this.onReaction = onReaction;
-
+  constructor({ roomId, myUser, brokerUrl = 'wss://broker.emqx.io:8084/mqtt',
+    connect = mqtt.connect, discoveryMs = 1500, heartbeatMs = 3000, peerTimeoutMs = 30000 }) {
+    this.roomId = String(roomId || '01').trim().toLowerCase();
+    this.topic = `cine86/rooms/v4/${encodeURIComponent(this.roomId)}`;
+    this.id = `${myUser.id}_${Math.random().toString(36).slice(2, 10)}`;
+    this.myUser = { ...myUser, id: this.id };
+    this.joinedAt = Date.now();
+    this.listeners = new Map();
+    this.peers = new Map();
+    this.connected = false;
+    this.destroyed = false;
     this.isHost = false;
     this.hostId = null;
-    this.knownPeers = new Map(); // userId -> { user, lastSeen, isHost }
-    this.heartbeatTimer = null;
-    this.peerCheckTimer = null;
-    this.client = null;
-    this.isDestroyed = false;
-    this.joinedAt = Date.now();
-
-    this.getCurrentPlayback = null;
-    this.getCurrentRoomState = null;
-
-    this.init();
-  }
-
-  init() {
-    console.log(`[CloudSync] Đang kết nối tới mạng rạp chiếu phim toàn cầu (Phòng ${this.roomId})...`);
-
-    // Kết nối tới public MQTT WebSocket broker bảo mật (WSS)
-    this.client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
-      clientId: this.clientId,
-      clean: true,
-      connectTimeout: 6000,
+    this.state = null;
+    this.votes = new Set();
+    this.seenCommands = new Set();
+    this.heartbeatMs = heartbeatMs;
+    this.peerTimeoutMs = peerTimeoutMs;
+    this.client = connect(brokerUrl, {
+      clientId: `c86_${this.id}`, clean: true, connectTimeout: 8000,
       reconnectPeriod: 3000,
+      will: { topic: this.topic, payload: JSON.stringify({ type: 'leave', senderId: this.id }), qos: 1 },
     });
-
     this.client.on('connect', () => {
-      console.log(`[CloudSync] Đã kết nối thành công tới phòng ${this.roomId}!`);
-      this.client.subscribe(this.topic, { qos: 0 }, (err) => {
-        if (!err) {
-          // Gửi thông điệp tham gia phòng cho tất cả khán giả khác
-          this.publish({
-            type: 'join',
-            user: this.myUser,
-            joinedAt: this.joinedAt,
-          });
-
-          // Yêu cầu lấy thông tin phòng hiện tại từ Host
-          this.publish({
-            type: 'request-state',
-            userId: this.myUser.id,
-          });
+      this.client.subscribe(this.topic, { qos: 1 }, (error, grants) => {
+        if (this.destroyed) return;
+        if (error || grants?.some(grant => grant.qos === 128)) {
+          this.notify('connect_error', error || new Error('Không thể tham gia phòng'));
+          return;
         }
+        this.publish({ type: 'hello', user: this.myUser, joinedAt: this.joinedAt });
+        this.publish({ type: 'request-state' });
+        clearTimeout(this.discoveryTimer);
+        this.discoveryTimer = setTimeout(() => this.electHost(), discoveryMs);
       });
     });
-
     this.client.on('message', (topic, payload) => {
-      if (this.isDestroyed) return;
+      if (this.destroyed || topic !== this.topic) return;
       try {
-        const msg = JSON.parse(payload.toString());
-        // Bỏ qua tin nhắn do chính mình gửi đi (trừ trường hợp đặc biệt)
-        if (msg.senderClientId === this.clientId) return;
-        this.handleMessage(msg);
-      } catch (e) {
-        console.warn('[CloudSync] Lỗi giải mã gói tin:', e);
-      }
+        const message = JSON.parse(payload.toString());
+        if (message.senderId !== this.id) this.receive(message);
+      } catch (error) { console.warn('[CloudSync] Gói tin phòng không hợp lệ:', error.message); }
     });
-
-    this.client.on('error', (err) => {
-      console.warn('[CloudSync] Lỗi kết nối MQTT:', err);
+    this.client.on('error', error => this.notify('connect_error', error));
+    this.client.on('close', () => {
+      clearTimeout(this.discoveryTimer);
+      this.connected = false;
+      this.isHost = false;
+      this.hostId = null;
+      this.notify('disconnect');
     });
-
-    // Định kỳ gửi nhịp đập tim (Heartbeat) và kiểm tra khán giả online
-    this.peerCheckTimer = setInterval(() => {
-      if (this.isDestroyed) return;
-
-      // Host định kỳ gửi thời gian video để tất cả khán giả khớp nhịp
-      if (this.isHost && this.getCurrentPlayback) {
-        const pb = this.getCurrentPlayback();
-        this.publish({
-          type: 'heartbeat-sync',
-          playback: pb,
-          hostId: this.myUser.id,
-        });
-      }
-
-      // Gửi tín hiệu sống (Ping)
-      this.publish({
-        type: 'ping',
-        user: this.myUser,
-        joinedAt: this.joinedAt,
-        isHost: this.isHost,
-      });
-
-      // Kiểm tra người nào quá 12 giây không ping thì coi như đã rời rạp
-      const now = Date.now();
-      for (const [uid, p] of this.knownPeers.entries()) {
-        if (now - p.lastSeen > 12000) {
-          console.log(`[CloudSync] Khán giả ${p.user.nickname} đã rời phòng`);
-          this.knownPeers.delete(uid);
-          if (this.onUserLeft) {
-            this.onUserLeft(uid);
-          }
-
-          // Nếu người vừa rời là Host, người tham gia sớm nhất sẽ trở thành Host mới
-          if (this.hostId === uid) {
-            this.electNewHost();
-          }
-        }
-      }
-
-      // Nếu chỉ có một mình trong phòng, tự động làm Host
-      if (this.knownPeers.size === 0 && !this.isHost) {
-        this.isHost = true;
-        this.hostId = this.myUser.id;
-      }
-    }, 3000);
+    this.timer = setInterval(() => this.tick(), heartbeatMs);
   }
 
-  electNewHost() {
-    let earliest = this.joinedAt;
-    let newHostId = this.myUser.id;
+  on(event, callback) {
+    if (!this.listeners.has(event)) this.listeners.set(event, new Set());
+    this.listeners.get(event).add(callback);
+    return this;
+  }
 
-    for (const [uid, p] of this.knownPeers.entries()) {
-      if (p.joinedAt && p.joinedAt < earliest) {
-        earliest = p.joinedAt;
-        newHostId = uid;
-      }
+  notify(event, payload) {
+    if (!this.destroyed) this.listeners.get(event)?.forEach(callback => callback(payload));
+  }
+
+  publish(message) {
+    if (this.destroyed || !this.client.connected) return false;
+    this.client.publish(this.topic, JSON.stringify({ ...message, senderId: this.id }), { qos: 1 });
+    return true;
+  }
+
+  activate() {
+    if (this.connected) return;
+    this.connected = true;
+    this.notify('connect');
+  }
+
+  electHost() {
+    if (!this.client.connected || this.destroyed) return;
+    // Respect a live host discovered through a state response or heartbeat.
+    if (!this.hostId || (this.hostId !== this.id && !this.peers.has(this.hostId))) {
+      const candidates = [{ id: this.id, joinedAt: this.joinedAt },
+        ...Array.from(this.peers, ([id, peer]) => ({ id, joinedAt: peer.joinedAt }))];
+      candidates.sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id));
+      this.hostId = candidates[0].id;
     }
-
-    this.hostId = newHostId;
-    this.isHost = newHostId === this.myUser.id;
-    console.log(`[CloudSync] Host mới của phòng là: ${this.hostId} (Tôi là Host: ${this.isHost})`);
+    this.isHost = this.hostId === this.id;
+    if (this.isHost) {
+      this.state ||= { id: this.roomId, users: [], seats: seats(), currentVideo: DEFAULT_VIDEO,
+        playback: { isPlaying: true, currentTime: 0, lastUpdatedAt: Date.now() }, queue: [], chat: [] };
+      this.addUser(this.myUser);
+      for (const peer of this.peers.values()) this.addUser(peer.user);
+      this.activate();
+      this.broadcastState();
+    } else {
+      this.publish({ type: 'request-state' });
+    }
   }
 
-  publish(data) {
-    if (!this.client || !this.client.connected) return;
-    const packet = {
-      ...data,
-      senderClientId: this.clientId,
-      senderUserId: this.myUser.id,
-      timestamp: Date.now(),
+  addUser(profile) {
+    if (!this.state || this.state.users.some(user => user.id === profile.id)) return;
+    const seat = this.state.seats.find(item => !item.occupiedBy);
+    if (seat) seat.occupiedBy = profile.id;
+    this.state.users.push({ ...profile, seatId: seat?.id || null, isStage: false });
+  }
+
+  snapshot() {
+    const playback = this.state.playback;
+    return {
+      ...this.state, hostId: this.hostId,
+      users: this.state.users.map(user => ({ ...user, isHost: user.id === this.hostId })),
+      playback: { ...playback, currentTime: playback.currentTime +
+        (playback.isPlaying ? (Date.now() - playback.lastUpdatedAt) / 1000 : 0), lastUpdatedAt: Date.now() },
+      skipVotesCount: this.votes.size,
+      requiredVotes: Math.max(1, Math.ceil(this.state.users.length * 0.35)),
+      totalUsers: this.state.users.length,
     };
-    this.client.publish(this.topic, JSON.stringify(packet), { qos: 0 });
   }
 
-  handleMessage(msg) {
-    switch (msg.type) {
-      case 'join': {
-        const incomingUser = msg.user;
-        if (!incomingUser || incomingUser.id === this.myUser.id) return;
+  broadcastState(targetId) {
+    if (!this.isHost || !this.state) return;
+    const state = this.snapshot();
+    this.publish({ type: 'state', targetId, state });
+    this.notify('room-state', structuredClone(state));
+  }
 
-        this.knownPeers.set(incomingUser.id, {
-          user: incomingUser,
-          lastSeen: Date.now(),
-          joinedAt: msg.joinedAt || Date.now(),
-          isHost: false,
-        });
-
-        if (this.onUserJoined) {
-          this.onUserJoined(incomingUser);
+  receive(message) {
+    const sender = message.senderId;
+    if (typeof sender !== 'string') return;
+    switch (message.type) {
+      case 'hello':
+      case 'presence': {
+        if (!message.user || message.user.id !== sender) return;
+        const isNew = !this.peers.has(sender);
+        this.peers.set(sender, { user: message.user, joinedAt: message.joinedAt, lastSeen: Date.now() });
+        if (message.type === 'hello') {
+          this.publish({ type: 'presence', user: this.myUser, joinedAt: this.joinedAt });
         }
-
-        // Nếu mình là Host, phản hồi lại toàn bộ dữ liệu phòng cho người mới
-        if (this.isHost && this.getCurrentRoomState) {
-          const currentState = this.getCurrentRoomState();
-          this.publish({
-            type: 'room-state',
-            targetUserId: incomingUser.id,
-            state: currentState,
-            hostId: this.myUser.id,
-          });
-        }
+        if (this.isHost) {
+          this.addUser(message.user);
+          if (isNew || message.type === 'hello') this.broadcastState();
+        } else if (isNew) this.publish({ type: 'request-state' });
         break;
       }
-
-      case 'ping': {
-        const pUser = msg.user;
-        if (!pUser || pUser.id === this.myUser.id) return;
-
-        const isKnown = this.knownPeers.has(pUser.id);
-        this.knownPeers.set(pUser.id, {
-          user: pUser,
-          lastSeen: Date.now(),
-          joinedAt: msg.joinedAt || Date.now(),
-          isHost: Boolean(msg.isHost),
-        });
-
-        if (!isKnown && this.onUserJoined) {
-          this.onUserJoined(pUser);
-        }
-
-        if (msg.isHost) {
-          this.hostId = pUser.id;
-          if (this.myUser.id !== pUser.id && msg.joinedAt < this.joinedAt) {
-            this.isHost = false;
+      case 'request-state':
+        if (this.isHost) this.broadcastState(sender);
+        break;
+      case 'state': {
+        if (message.targetId && message.targetId !== this.id) return;
+        const state = message.state;
+        if (!state || state.hostId !== sender || !Array.isArray(state.users)) return;
+        if (!this.peers.has(sender)) return;
+        // Resolve simultaneous startup deterministically, without accepting two hosts.
+        if (this.isHost) {
+          const peer = this.peers.get(sender);
+          if (peer.joinedAt > this.joinedAt || (peer.joinedAt === this.joinedAt && sender > this.id)) {
+            this.broadcastState();
+            return;
           }
+        } else if (this.hostId && this.hostId !== sender && this.peers.has(this.hostId)) return;
+        this.hostId = sender;
+        this.isHost = false;
+        this.state = { ...state, playback: { ...state.playback, lastUpdatedAt: Date.now() } };
+        if (!state.users.some(user => user.id === this.id)) {
+          this.publish({ type: 'hello', user: this.myUser, joinedAt: this.joinedAt });
+          return;
         }
+        this.myUser = { ...this.myUser, ...state.users.find(user => user.id === this.id) };
+        this.activate();
+        this.notify('room-state', structuredClone(this.state));
         break;
       }
-
-      case 'request-state': {
-        if (this.isHost && this.getCurrentRoomState) {
-          const currentState = this.getCurrentRoomState();
-          this.publish({
-            type: 'room-state',
-            targetUserId: msg.userId,
-            state: currentState,
-            hostId: this.myUser.id,
-          });
+      case 'playback':
+        if (sender === this.hostId && this.state && !this.isHost) {
+          this.state.playback = { ...message.playback, lastUpdatedAt: Date.now() };
+          this.notify('heartbeat-sync', { time: message.playback.currentTime, isPlaying: message.playback.isPlaying });
         }
         break;
-      }
-
-      case 'room-state': {
-        // Chỉ nhận nếu đây là tin nhắn cho tất cả hoặc gửi riêng cho mình
-        if (!msg.targetUserId || msg.targetUserId === this.myUser.id) {
-          if (msg.hostId) {
-            this.hostId = msg.hostId;
-            this.isHost = msg.hostId === this.myUser.id;
-          }
-          if (msg.state && this.onStateUpdate) {
-            this.onStateUpdate(msg.state);
-          }
+      case 'command':
+        if (this.isHost && this.peers.has(sender) && !this.seenCommands.has(message.commandId)) {
+          this.seenCommands.add(message.commandId);
+          if (this.seenCommands.size > 500) this.seenCommands.delete(this.seenCommands.values().next().value);
+          this.applyCommand(sender, message.event, message.payload || {});
         }
         break;
-      }
-
-      case 'heartbeat-sync': {
-        if (msg.hostId) {
-          this.hostId = msg.hostId;
-          this.isHost = msg.hostId === this.myUser.id;
-        }
-        if (this.onSyncPlayback && msg.playback) {
-          this.onSyncPlayback(msg.playback);
-        }
+      case 'error':
+        if (message.targetId === this.id && sender === this.hostId) this.notify('error-message', message.text);
         break;
-      }
-
-      case 'seats-updated': {
-        if (this.onSeatsUpdated) {
-          this.onSeatsUpdated(msg.seats, msg.users);
-        }
+      case 'reaction':
+        if (sender === this.hostId) this.notify('new-reaction', message);
         break;
-      }
-
-      case 'video-changed': {
-        if (this.onVideoChanged) {
-          this.onVideoChanged(msg.video, msg.playback);
-        }
-        break;
-      }
-
-      case 'queue-updated': {
-        if (this.onQueueUpdated) {
-          this.onQueueUpdated(msg.queue);
-        }
-        break;
-      }
-
-      case 'vote-skip-updated': {
-        if (this.onVoteSkipUpdated) {
-          this.onVoteSkipUpdated({
-            current: msg.current,
-            required: msg.required,
-            totalUsers: msg.totalUsers,
-          });
-        }
-        break;
-      }
-
-      case 'chat-message': {
-        if (this.onMessage) {
-          this.onMessage(msg.message);
-        }
-        break;
-      }
-
-      case 'reaction': {
-        if (this.onReaction) {
-          this.onReaction(msg.reaction);
-        }
-        break;
-      }
-
-      case 'leave': {
-        if (msg.userId && this.onUserLeft) {
-          this.knownPeers.delete(msg.userId);
-          this.onUserLeft(msg.userId);
-          if (this.hostId === msg.userId) {
-            this.electNewHost();
-          }
-        }
-        break;
-      }
-
-      default:
-        break;
+      case 'leave': this.removePeer(sender); break;
+      default: break;
     }
   }
 
-  // CÁC HÀM TƯƠNG TÁC GỬI ĐI TỪ CLIENT
-  sendChatMessage(text, isStage = false) {
-    const msg = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      user: this.myUser.nickname,
-      color: this.myUser.color,
-      text,
-      time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      isStage,
-      userId: this.myUser.id,
-    };
-    this.publish({ type: 'chat-message', message: msg });
-    if (this.onMessage) this.onMessage(msg);
-  }
-
-  sendReaction(emoji) {
-    const rx = {
-      id: `rx_${Date.now()}`,
-      emoji,
-      user: this.myUser.nickname,
-      userId: this.myUser.id,
-    };
-    this.publish({ type: 'reaction', reaction: rx });
-    if (this.onReaction) this.onReaction(rx);
-  }
-
-  selectSeat(seatId, allSeats, allUsers) {
-    const updatedSeats = allSeats.map((st) => {
-      if (st.id === seatId) return { ...st, occupiedBy: this.myUser.id };
-      if (st.occupiedBy === this.myUser.id) return { ...st, occupiedBy: null };
-      return st;
-    });
-
-    const updatedUsers = allUsers.map((u) => {
-      if (u.id === this.myUser.id) {
-        return { ...u, seatId, isStage: false };
-      }
-      return u;
-    });
-
-    this.myUser.seatId = seatId;
-    this.myUser.isStage = false;
-
-    this.publish({
-      type: 'seats-updated',
-      seats: updatedSeats,
-      users: updatedUsers,
-    });
-    if (this.onSeatsUpdated) this.onSeatsUpdated(updatedSeats, updatedUsers);
-  }
-
-  toggleStage(isStage, allSeats, allUsers) {
-    const updatedUsers = allUsers.map((u) => {
-      if (u.id === this.myUser.id) {
-        return { ...u, isStage };
-      }
-      return u;
-    });
-
-    this.myUser.isStage = isStage;
-
-    this.publish({
-      type: 'seats-updated',
-      seats: allSeats,
-      users: updatedUsers,
-    });
-    if (this.onSeatsUpdated) this.onSeatsUpdated(allSeats, updatedUsers);
-  }
-
-  updateProfile(profileData, allUsers) {
-    this.myUser = { ...this.myUser, ...profileData };
-    const updatedUsers = allUsers.map((u) => (u.id === this.myUser.id ? { ...u, ...profileData } : u));
-    this.publish({
-      type: 'seats-updated',
-      seats: null,
-      users: updatedUsers,
-    });
-  }
-
-  addVideo(video, queue, currentVideo) {
-    const updatedQueue = [...queue, video];
-    this.publish({
-      type: 'queue-updated',
-      queue: updatedQueue,
-    });
-    if (this.onQueueUpdated) this.onQueueUpdated(updatedQueue);
-  }
-
-  changeVideo(video, playback = { currentTime: 0, isPlaying: true }) {
-    this.publish({
-      type: 'video-changed',
-      video,
-      playback,
-    });
-    if (this.onVideoChanged) this.onVideoChanged(video, playback);
-  }
-
-  voteSkip(votesCount, requiredVotes, totalUsers) {
-    this.publish({
-      type: 'vote-skip-updated',
-      current: votesCount,
-      required: requiredVotes,
-      totalUsers,
-    });
-    if (this.onVoteSkipUpdated) {
-      this.onVoteSkipUpdated({ current: votesCount, required: requiredVotes, totalUsers });
+  emit(event, payload = {}) {
+    if (event === 'join-room') {
+      Object.assign(this.myUser, { nickname: payload.nickname, avatar: payload.avatar, color: payload.color });
+      return this;
     }
+    if (!this.connected) {
+      this.notify('error-message', 'Chưa kết nối được phòng. Hãy chờ kết nối lại rồi thử gửi.');
+      return this;
+    }
+    if (event === 'update-profile') {
+      for (const key of ['nickname', 'avatar', 'color', 'gender']) {
+        if (typeof payload[key] === 'string') this.myUser[key] = payload[key];
+      }
+    }
+    if (this.isHost) this.applyCommand(this.id, event, payload);
+    else this.publish({ type: 'command', commandId: `${this.id}_${Date.now()}_${Math.random()}`, event, payload });
+    return this;
   }
 
-  destroy() {
-    this.isDestroyed = true;
-    if (this.peerCheckTimer) clearInterval(this.peerCheckTimer);
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    if (this.client) {
-      try {
-        this.publish({ type: 'leave', userId: this.myUser.id });
-        this.client.end(true);
-      } catch (e) {}
+  nextVideo() {
+    if (this.state.queue.length) this.state.currentVideo = this.state.queue.shift();
+    this.state.playback = { isPlaying: true, currentTime: 0, lastUpdatedAt: Date.now() };
+    this.votes.clear();
+  }
+
+  applyCommand(sender, event, payload) {
+    const state = this.state;
+    const user = state.users.find(item => item.id === sender);
+    if (!user) return;
+    switch (event) {
+      case 'sync-action': {
+        if (sender !== this.hostId || !['play', 'pause', 'seek'].includes(payload.action)) return;
+        const current = this.snapshot().playback;
+        state.playback = {
+          isPlaying: payload.action === 'seek' ? current.isPlaying : payload.action === 'play',
+          currentTime: Number.isFinite(payload.time) ? Math.max(0, payload.time) : current.currentTime,
+          lastUpdatedAt: Date.now(),
+        };
+        break;
+      }
+      case 'video-ended':
+      case 'skip-video':
+        if (sender !== this.hostId) return;
+        this.nextVideo();
+        break;
+      case 'add-video': {
+        let video;
+        try { video = parseYouTubeVideo(payload.url); } catch {
+          const text = 'Link hoặc Video ID YouTube không hợp lệ!';
+          if (sender === this.id) this.notify('error-message', text);
+          else this.publish({ type: 'error', targetId: sender, text });
+          return;
+        }
+        video.addedBy = user.nickname;
+        if (payload.playNow || !state.currentVideo) {
+          state.currentVideo = video;
+          state.playback = { isPlaying: true, currentTime: 0, lastUpdatedAt: Date.now() };
+          this.votes.clear();
+        } else state.queue.push(video);
+        break;
+      }
+      case 'remove-from-queue':
+        if (!Number.isInteger(payload.index) || payload.index < 0 || payload.index >= state.queue.length) return;
+        state.queue.splice(payload.index, 1);
+        break;
+      case 'vote-skip':
+        if (this.votes.has(sender)) this.votes.delete(sender);
+        else this.votes.add(sender);
+        if (this.votes.size >= Math.max(1, Math.ceil(state.users.length * 0.35))) this.nextVideo();
+        break;
+      case 'select-seat': {
+        const target = state.seats.find(seat => seat.id === payload.seatId);
+        if (!target || (target.occupiedBy && target.occupiedBy !== sender)) return;
+        state.seats.forEach(seat => { if (seat.occupiedBy === sender) seat.occupiedBy = null; });
+        target.occupiedBy = sender;
+        user.seatId = target.id;
+        user.isStage = false;
+        break;
+      }
+      case 'toggle-stage': user.isStage = Boolean(payload.isStage); break;
+      case 'update-profile':
+        for (const key of ['nickname', 'avatar', 'color', 'gender']) {
+          if (typeof payload[key] === 'string') user[key] = payload[key];
+        }
+        break;
+      case 'send-message': {
+        const text = String(payload.text || '').trim().slice(0, 300);
+        if (!text) return;
+        state.chat.push({ id: `${sender}_${Date.now()}_${Math.random()}`, userId: sender,
+          nickname: user.nickname, avatar: user.avatar, color: user.color, seatId: user.seatId,
+          text, isStage: user.isStage, timestamp: Date.now() });
+        state.chat = state.chat.slice(-60);
+        break;
+      }
+      case 'send-reaction':
+        this.publish({ type: 'reaction', emoji: payload.emoji });
+        this.notify('new-reaction', payload);
+        return;
+      default: return;
     }
+    this.broadcastState();
+  }
+
+  removePeer(id) {
+    if (!this.peers.has(id)) return;
+    this.peers.delete(id);
+    this.votes.delete(id);
+    if (this.state) {
+      this.state.users = this.state.users.filter(user => user.id !== id);
+      this.state.seats.forEach(seat => { if (seat.occupiedBy === id) seat.occupiedBy = null; });
+      // Freeze the last received state at its current position before a host handover.
+      if (this.hostId === id) this.state.playback = this.snapshot().playback;
+    }
+    if (this.hostId === id) { this.hostId = null; this.electHost(); }
+    else if (this.isHost) this.broadcastState();
+  }
+
+  tick() {
+    if (this.destroyed || !this.client.connected) return;
+    this.publish({ type: 'presence', user: this.myUser, joinedAt: this.joinedAt });
+    for (const [id, peer] of this.peers) {
+      if (Date.now() - peer.lastSeen > this.peerTimeoutMs) this.removePeer(id);
+    }
+    if (this.isHost && this.state) {
+      const playback = this.snapshot().playback;
+      this.publish({ type: 'playback', playback });
+      this.notify('heartbeat-sync', { time: playback.currentTime, isPlaying: playback.isPlaying });
+    } else if (!this.connected) this.publish({ type: 'request-state' });
+  }
+
+  disconnect() {
+    if (this.destroyed) return;
+    this.publish({ type: 'leave' });
+    this.destroyed = true;
+    this.connected = false;
+    clearInterval(this.timer);
+    clearTimeout(this.discoveryTimer);
+    this.client.end();
+    this.listeners.clear();
   }
 }

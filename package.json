@@ -4,6 +4,7 @@
   "description": "Rạp phim ảo xem YouTube và nghe nhạc cùng bạn bè",
   "type": "module",
   "scripts": {
+    "test": "npm test --prefix client",
     "start": "node server/src/index.js",
     "build": "npm run build --prefix client",
     "dev:server": "node --watch server/src/index.js",

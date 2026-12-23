@@ -40,7 +40,8 @@ export default function QueueModal({
   const handleAdd = (playNow = false) => {
     if (!inputUrl.trim()) return;
     setLoading(true);
-    onAddVideo(inputUrl.trim(), playNow);
+    const sent = onAddVideo(inputUrl.trim(), playNow);
+    if (sent === false) { setLoading(false); return; }
     setInputUrl('');
     setLoading(false);
   };

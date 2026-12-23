@@ -30,6 +30,8 @@ import Cinema3DScene from './components/Cinema3DScene';
 import ChatBox from './components/ChatBox';
 import QueueModal from './components/QueueModal';
 import { CloudRoomSync } from './services/cloudSync';
+import { resolveRealtimeConfig } from './services/realtimeConfig';
+import { parseYouTubeVideo } from './services/youtubeVideo';
 import {
   SendVideoModal,
   WardrobeModal,
@@ -38,9 +40,7 @@ import {
   SupportModal,
 } from './components/ChoiGiVuiModals';
 
-const BACKEND_URL =
-  import.meta.env.VITE_BACKEND_URL ||
-  (window.location.hostname === 'localhost' ? 'http://localhost:4000' : window.location.origin);
+const REALTIME = resolveRealtimeConfig(window.location, import.meta.env);
 
 const PALETTE = ['#93c5fd', '#fbcfe8', '#fef08a', '#a7f3d0', '#c4b5fd', '#fde047', '#d8ef82', '#fca5a5'];
 const RANDOM_NAMES = [
@@ -97,7 +97,8 @@ function generate100Seats(occupiedSeatId = 'A5', userId = 'me') {
 export default function App() {
   const [socket, setSocket] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
-  const cloudSyncRef = useRef(null);
+  const [connectionError, setConnectionError] = useState('');
+  const profileRef = useRef(null);
 
   const getInitialRoomId = () => {
     const params = new URLSearchParams(window.location.search);
@@ -109,6 +110,8 @@ export default function App() {
 
   // Profile Khán giả: Tự động khởi tạo duy nhất cho từng máy
   const [profile, setProfile] = useState(() => getOrCreateSessionUser());
+
+  profileRef.current = profile;
 
   // Modals & Panels State
   const [isSendVideoOpen, setIsSendVideoOpen] = useState(false);
@@ -129,39 +132,11 @@ export default function App() {
   // Input chat đáy màn hình
   const [chatInput, setChatInput] = useState('');
 
-  // Room State: Khởi tạo với chỉ người dùng hiện tại (ai vào mới có người đó)
-  const [roomState, setRoomState] = useState(() => {
-    const user = getOrCreateSessionUser();
-    const mySeat = 'A5';
-    return {
-      users: [
-        {
-          id: user.id,
-          nickname: user.nickname,
-          avatar: user.avatar,
-          color: user.color,
-          seatId: mySeat,
-          isStage: false,
-          isHost: false,
-        },
-      ],
-      seats: generate100Seats(mySeat, user.id),
-      currentVideo: {
-        id: 'JGwWNGJdvx8',
-        title: 'Ed Sheeran - Shape of You (Official Music Video)',
-        author: 'Ed Sheeran',
-        url: 'https://www.youtube.com/watch?v=JGwWNGJdvx8',
-        duration: 235,
-      },
-      playback: { isPlaying: true, currentTime: 15 },
-      queue: [],
-      chat: [],
-      skipVotesCount: 0,
-      requiredVotes: 1,
-      totalUsers: 1,
-      hostId: null,
-    };
-  });
+  const [roomState, setRoomState] = useState(() => ({
+    users: [], seats: generate100Seats(null), currentVideo: null,
+    playback: { isPlaying: false, currentTime: 0 }, queue: [], chat: [],
+    skipVotesCount: 0, requiredVotes: 1, totalUsers: 0, hostId: null,
+  }));
 
   // Bong bóng chat hiển thị trên đầu khán giả trong rạp 3D
   const [floatingBubbles, setFloatingBubbles] = useState([
@@ -173,485 +148,161 @@ export default function App() {
     },
   ]);
 
-  // Xác định quyền Host (Chỉ Host mới có quyền quản trị; Khán giả thường chỉ vote-skip)
-  const isHost = socket?.connected
-    ? (roomState.hostId === socket?.id)
-    : Boolean(cloudSyncRef.current?.isHost);
+  const currentUserId = socket?.id || profile.id;
+  const isHost = isConnected && roomState.hostId === currentUserId;
 
-  // Kết nối Realtime (CloudSync toàn cầu qua MQTT WSS trên GitHub Pages / Mọi mạng)
   useEffect(() => {
-    let s = null;
-
-    const addBubble = (text, isStagePos) => {
-      const posX = isStagePos ? 50 : Math.floor(Math.random() * 36) + 32;
-      const posY = isStagePos ? 55 : Math.floor(Math.random() * 18) + 68;
-      const newBubble = { id: Date.now(), text, x: posX, y: posY };
-      setFloatingBubbles((prev) => [...prev, newBubble]);
-      setTimeout(() => {
-        setFloatingBubbles((prev) => prev.filter((b) => b.id !== newBubble.id));
+    setIsConnected(false);
+    setConnectionError('');
+    const bubbleTimers = new Set();
+    let active = true;
+    let receivedState = false;
+    let knownMessages = new Set();
+    const addBubble = (message) => {
+      const bubble = { id: message.id, text: message.text,
+        x: message.isStage ? 50 : 32 + Math.random() * 36,
+        y: message.isStage ? 55 : 68 + Math.random() * 18 };
+      setFloatingBubbles(prev => [...prev, bubble]);
+      const timer = setTimeout(() => {
+        bubbleTimers.delete(timer);
+        if (active) setFloatingBubbles(prev => prev.filter(item => item.id !== bubble.id));
       }, 5500);
+      bubbleTimers.add(timer);
     };
-
-    const startCloudSync = () => {
-      if (cloudSyncRef.current) return;
-      console.log('[Realtime] Kích hoạt CloudSync toàn cầu (MQTT WSS) cho 86 Cinema...');
-
-      const cloudSync = new CloudRoomSync({
-        roomId,
-        myUser: { ...profile, id: profile.id, seatId: profile.seatId || 'A5' },
-        onStateUpdate: (state) => {
-          if (state) {
-            setRoomState((prev) => ({
-              ...prev,
-              users: state.users && state.users.length > 0 ? state.users : prev.users,
-              seats: state.seats || prev.seats,
-              currentVideo: state.currentVideo || prev.currentVideo,
-              playback: state.playback || prev.playback,
-              queue: state.queue || prev.queue,
-              skipVotesCount: state.skipVotesCount || 0,
-              requiredVotes: state.requiredVotes || Math.max(1, Math.ceil((state.users?.length || 1) * 0.35)),
-              totalUsers: state.users?.length || prev.totalUsers,
-              hostId: state.hostId || prev.hostId,
-            }));
-          }
-        },
-        onUserJoined: (newUser) => {
-          setRoomState((prev) => {
-            const nextUsers = [...prev.users.filter((u) => u.id !== newUser.id), newUser];
-            const updatedSeats = prev.seats.map((st) => (st.id === newUser.seatId ? { ...st, occupiedBy: newUser.id } : st));
-            return {
-              ...prev,
-              users: nextUsers,
-              seats: updatedSeats,
-              totalUsers: nextUsers.length,
-              requiredVotes: Math.max(1, Math.ceil(nextUsers.length * 0.35)),
-            };
-          });
-        },
-        onUserLeft: (userId) => {
-          setRoomState((prev) => {
-            const nextUsers = prev.users.filter((u) => u.id !== userId);
-            const nextSeats = prev.seats.map((st) => (st.occupiedBy === userId ? { ...st, occupiedBy: null } : st));
-            return {
-              ...prev,
-              users: nextUsers,
-              seats: nextSeats,
-              totalUsers: Math.max(1, nextUsers.length),
-              requiredVotes: Math.max(1, Math.ceil(nextUsers.length * 0.35)),
-            };
-          });
-        },
-        onSeatsUpdated: (seats, users) => {
-          setRoomState((prev) => ({
-            ...prev,
-            seats: seats || prev.seats,
-            users: users || prev.users,
-            totalUsers: users ? users.length : prev.totalUsers,
-            requiredVotes: Math.max(1, Math.ceil((users?.length || prev.totalUsers) * 0.35)),
-          }));
-        },
-        onVideoChanged: (video, playback) => {
-          setRoomState((prev) => ({
-            ...prev,
-            currentVideo: video,
-            playback: playback || { isPlaying: true, currentTime: 0 },
-            skipVotesCount: 0,
-          }));
-          try {
-            confetti({
-              particleCount: 30,
-              spread: 60,
-              origin: { y: 0.7 },
-              colors: ['#d8ef82', '#f8d484', '#ffffff'],
-            });
-          } catch (e) {}
-        },
-        onSyncPlayback: (playback) => {
-          setRoomState((prev) => ({ ...prev, playback }));
-        },
-        onQueueUpdated: (queue) => {
-          setRoomState((prev) => ({ ...prev, queue }));
-        },
-        onVoteSkipUpdated: ({ current, required, totalUsers }) => {
-          setRoomState((prev) => ({
-            ...prev,
-            skipVotesCount: current,
-            requiredVotes: required,
-            totalUsers: Math.max(totalUsers, prev.users.length),
-          }));
-        },
-        onMessage: (msg) => {
-          setRoomState((prev) => ({ ...prev, chat: [...prev.chat, msg] }));
-          addBubble(msg.text, msg.isStage);
-        },
-        onReaction: () => {
-          try {
-            confetti({ particleCount: 25, spread: 50, origin: { y: 0.75 } });
-          } catch (e) {}
-        },
-      });
-
-      cloudSync.getCurrentPlayback = () => roomState.playback;
-      cloudSync.getCurrentRoomState = () => roomState;
-      cloudSyncRef.current = cloudSync;
-    };
-
-    // Khi chạy trên localhost thì thử kết nối Socket.IO; nếu trên GitHub Pages thì vào thẳng CloudSync
-    if (window.location.hostname === 'localhost') {
-      try {
-        s = io(BACKEND_URL, {
-          transports: ['websocket', 'polling'],
-          timeout: 2000,
-        });
-
-        s.on('connect', () => {
-          setIsConnected(true);
-          s.emit('join-room', {
-            roomId,
-            nickname: profile.nickname,
-            avatar: profile.avatar,
-            color: profile.color,
-          });
-        });
-
-        s.on('connect_error', () => {
-          setIsConnected(false);
-          startCloudSync();
-        });
-
-        s.on('disconnect', () => {
-          setIsConnected(false);
-        });
-
-        s.on('room-state', (state) => {
-          if (state) {
-            setRoomState((prev) => ({
-              ...prev,
-              users: state.users || prev.users,
-              seats: state.seats || prev.seats,
-              currentVideo: state.currentVideo || prev.currentVideo,
-              playback: state.playback || prev.playback,
-              queue: state.queue || [],
-              chat: state.chat || [],
-              skipVotesCount: state.skipVotesCount || 0,
-              requiredVotes: state.requiredVotes || 1,
-              totalUsers: state.totalUsers || (state.users ? state.users.length : 1),
-              hostId: state.hostId,
-            }));
-          }
-        });
-
-        s.on('user-joined', ({ user, totalUsers }) => {
-          setRoomState((prev) => {
-            const nextUsers = [...prev.users.filter((u) => u.id !== user.id), user];
-            return {
-              ...prev,
-              users: nextUsers,
-              totalUsers: totalUsers || nextUsers.length,
-            };
-          });
-        });
-
-        s.on('seats-updated', ({ seats, users }) => {
-          setRoomState((prev) => ({
-            ...prev,
-            seats: seats || prev.seats,
-            users: users || prev.users,
-            totalUsers: users ? users.length : prev.totalUsers,
-          }));
-        });
-
-        s.on('user-left', ({ userId, seats, users, totalUsers }) => {
-          setRoomState((prev) => ({
-            ...prev,
-            users: users || prev.users.filter((u) => u.id !== userId),
-            seats: seats || prev.seats.map((st) => (st.occupiedBy === userId ? { ...st, occupiedBy: null } : st)),
-            totalUsers: totalUsers || Math.max(1, prev.users.length - 1),
-          }));
-        });
-
-        s.on('video-changed', ({ video, playback, isLoop }) => {
-          setRoomState((prev) => ({
-            ...prev,
-            currentVideo: video,
-            playback: playback || { isPlaying: true, currentTime: 0 },
-            skipVotesCount: 0,
-          }));
-
-          if (!isLoop) {
-            try {
-              confetti({
-                particleCount: 30,
-                spread: 60,
-                origin: { y: 0.7 },
-                colors: ['#d8ef82', '#f8d484', '#ffffff'],
-              });
-            } catch (e) {}
-          }
-        });
-
-        s.on('sync-playback', ({ action, time, isPlaying }) => {
-          setRoomState((prev) => ({
-            ...prev,
-            playback: { isPlaying, currentTime: time },
-          }));
-        });
-
-        s.on('queue-updated', (queue) => {
-          setRoomState((prev) => ({ ...prev, queue }));
-        });
-
-        s.on('vote-skip-updated', ({ current, required, totalUsers }) => {
-          setRoomState((prev) => ({
-            ...prev,
-            skipVotesCount: current,
-            requiredVotes: required,
-            totalUsers: Math.max(totalUsers, prev.users.length),
-          }));
-        });
-
-        s.on('new-message', (message) => {
-          setRoomState((prev) => ({
-            ...prev,
-            chat: [...prev.chat, message],
-          }));
-          addBubble(message.text, isStandingOnStage);
-        });
-
-        setSocket(s);
-      } catch (e) {
-        startCloudSync();
+    const s = REALTIME.transport === 'mqtt'
+      ? new CloudRoomSync({ roomId, myUser: profileRef.current, brokerUrl: REALTIME.brokerUrl })
+      : io(REALTIME.backendUrl, { autoConnect: false, timeout: 10000 });
+    setSocket(s);
+    s.on('connect', () => {
+      s.emit('join-room', { roomId, ...profileRef.current });
+    });
+    s.on('connect_error', () => {
+      if (!active) return;
+      setIsConnected(false);
+      setConnectionError('Không kết nối được phòng. Đang thử lại; video và chat chưa được đồng bộ.');
+    });
+    s.on('disconnect', () => {
+      if (!active) return;
+      setIsConnected(false);
+      setConnectionError('Mất kết nối phòng. Đang kết nối lại…');
+    });
+    s.on('room-state', state => {
+      if (!active || !state) return;
+      if (receivedState) {
+        for (const message of state.chat || []) {
+          if (!knownMessages.has(message.id)) addBubble(message);
+        }
       }
-    } else {
-      // Trực tiếp dùng CloudSync khi chạy trên GitHub Pages
-      startCloudSync();
-    }
-
+      knownMessages = new Set((state.chat || []).map(message => message.id));
+      receivedState = true;
+      setRoomState(state);
+      setIsStandingOnStage(Boolean(state.users?.find(user => user.id === s.id)?.isStage));
+      setIsConnected(true);
+      setConnectionError('');
+    });
+    s.on('user-joined', ({ user, totalUsers }) => {
+      setRoomState(prev => ({ ...prev,
+        users: [...prev.users.filter(item => item.id !== user.id), user], totalUsers,
+        requiredVotes: Math.max(1, Math.ceil(totalUsers * 0.35)) }));
+    });
+    s.on('seats-updated', ({ seats, users }) => {
+      setRoomState(prev => ({ ...prev, seats, users, totalUsers: users.length,
+        requiredVotes: Math.max(1, Math.ceil(users.length * 0.35)) }));
+      setIsStandingOnStage(Boolean(users.find(user => user.id === s.id)?.isStage));
+    });
+    s.on('user-left', ({ seats, users, totalUsers, hostId }) => {
+      setRoomState(prev => ({ ...prev, seats, users, totalUsers, hostId,
+        requiredVotes: Math.max(1, Math.ceil(totalUsers * 0.35)) }));
+    });
+    s.on('video-changed', ({ video, playback }) => {
+      setRoomState(prev => ({ ...prev, currentVideo: video, playback, skipVotesCount: 0 }));
+    });
+    s.on('sync-playback', ({ time, isPlaying }) => {
+      setRoomState(prev => ({ ...prev, playback: { currentTime: time, isPlaying } }));
+    });
+    s.on('heartbeat-sync', ({ time, isPlaying }) => {
+      setRoomState(prev => ({ ...prev, playback: { currentTime: time, isPlaying } }));
+    });
+    s.on('queue-updated', queue => setRoomState(prev => ({ ...prev, queue })));
+    s.on('vote-skip-updated', ({ current, required, totalUsers }) => {
+      setRoomState(prev => ({ ...prev, skipVotesCount: current, requiredVotes: required, totalUsers }));
+    });
+    s.on('new-message', message => {
+      if (knownMessages.has(message.id)) return;
+      knownMessages.add(message.id);
+      setRoomState(prev => ({ ...prev, chat: [...prev.chat, message].slice(-60) }));
+      addBubble(message);
+    });
+    s.on('new-reaction', () => {
+      confetti({ particleCount: 25, spread: 50, origin: { y: 0.75 } });
+    });
+    s.on('error-message', text => setConnectionError(text));
+    const onOffline = () => {
+      setIsConnected(false);
+      setConnectionError('Mất kết nối mạng. Nội dung chưa gửi sẽ được giữ lại.');
+    };
+    const onOnline = () => {
+      setConnectionError('Đang kết nối lại phòng…');
+      if (REALTIME.transport === 'mqtt') s.client.reconnect();
+      else { s.disconnect(); s.connect(); }
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    if (REALTIME.transport === 'socket') s.connect();
     return () => {
-      if (s) s.disconnect();
-      if (cloudSyncRef.current) {
-        cloudSyncRef.current.destroy();
-        cloudSyncRef.current = null;
-      }
+      active = false;
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+      bubbleTimers.forEach(clearTimeout);
+      s.disconnect();
     };
   }, [roomId]);
 
-  // Đồng bộ Play/Pause: CHỈ CHO PHÉP HOST PHÒNG ĐIỀU KHIỂN!
+  const sendAction = (event, payload) => {
+    if (!isConnected || !socket?.connected) {
+      setConnectionError('Chưa kết nối được phòng. Hãy chờ kết nối lại rồi thử gửi.');
+      return false;
+    }
+    setConnectionError('');
+    socket.emit(event, payload);
+    return true;
+  };
+
   const handleSyncAction = (action, time) => {
-    if (!isHost) {
-      // Khán giả thông thường không được pause/seek làm gián đoạn cả rạp!
-      return;
-    }
-    if (socket && socket.connected) {
-      socket.emit('sync-action', { action, time });
-    } else if (cloudSyncRef.current) {
-      cloudSyncRef.current.publish({
-        type: 'heartbeat-sync',
-        playback: { isPlaying: action === 'play', currentTime: time },
-        hostId: profile.id,
-      });
-    }
+    if (isHost) sendAction('sync-action', { action, time });
   };
-
   const handleVideoEnded = () => {
-    if (socket && socket.connected) {
-      socket.emit('video-ended');
-    } else {
-      if (roomState.queue.length > 0) {
-        const next = roomState.queue[0];
-        const nextQueue = roomState.queue.slice(1);
-        setRoomState((prev) => ({
-          ...prev,
-          currentVideo: next,
-          queue: nextQueue,
-          playback: { isPlaying: true, currentTime: 0 },
-          skipVotesCount: 0,
-        }));
-        if (cloudSyncRef.current) {
-          cloudSyncRef.current.changeVideo(next, { isPlaying: true, currentTime: 0 });
-          cloudSyncRef.current.publish({
-            type: 'queue-updated',
-            queue: nextQueue,
-          });
-        }
-      } else {
-        setRoomState((prev) => ({
-          ...prev,
-          playback: { isPlaying: true, currentTime: 0 },
-          skipVotesCount: 0,
-        }));
-      }
-    }
+    if (isHost) sendAction('video-ended');
   };
-
-  // Vote Bỏ Qua / Chuyển bài (Cần 35% khán giả đồng ý)
-  const handleVoteSkip = () => {
-    if (isHost) {
-      // Host có quyền chuyển bài ngay lập tức
-      handleVideoEnded();
-      return;
-    }
-
-    // Khán giả: Gửi phiếu vote bỏ qua
-    if (socket && socket.connected) {
-      socket.emit('vote-skip');
-    } else if (cloudSyncRef.current) {
-      const nextVotes = (roomState.skipVotesCount || 0) + 1;
-      const total = Math.max(1, roomState.users.length);
-      const req = Math.max(1, Math.ceil(total * 0.35));
-      if (nextVotes >= req) {
-        handleVideoEnded();
-      } else {
-        cloudSyncRef.current.voteSkip(nextVotes, req, total);
-      }
-    }
+  const handleVoteSkip = () => sendAction(isHost ? 'skip-video' : 'vote-skip');
+  const sendChatText = text => sendAction('send-message', { text, isStage: isStandingOnStage });
+  const handleSendChat = event => {
+    event?.preventDefault();
+    if (chatInput.trim() && sendChatText(chatInput.trim())) setChatInput('');
   };
-
-  const handleSendChat = (e) => {
-    e?.preventDefault();
-    if (!chatInput.trim()) return;
-    const text = chatInput.trim();
-
-    if (socket && socket.connected) {
-      socket.emit('send-message', { text, isStage: isStandingOnStage });
-    } else if (cloudSyncRef.current) {
-      cloudSyncRef.current.sendChatMessage(text, isStandingOnStage);
-    } else {
-      const msg = {
-        id: Date.now(),
-        userId: profile.id,
-        user: profile.nickname || 'Bạn',
-        text,
-        time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-        isStage: isStandingOnStage,
-      };
-      setRoomState((prev) => ({ ...prev, chat: [...prev.chat, msg] }));
-    }
-
-    const posX = isStandingOnStage ? 50 : Math.floor(Math.random() * 36) + 32;
-    const posY = isStandingOnStage ? 55 : Math.floor(Math.random() * 18) + 68;
-    const newBubble = { id: Date.now(), text, x: posX, y: posY };
-    setFloatingBubbles((prev) => [...prev, newBubble]);
-    setTimeout(() => {
-      setFloatingBubbles((prev) => prev.filter((b) => b.id !== newBubble.id));
-    }, 5500);
-
-    setChatInput('');
-  };
-
-  // Chọn ghế ngồi trong rạp 3D
-  const handleSelectSeat = (seatId) => {
-    const myId = profile.id;
-
-    if (socket && socket.connected) {
-      socket.emit('select-seat', { seatId });
-    } else if (cloudSyncRef.current) {
-      cloudSyncRef.current.selectSeat(seatId, roomState.seats, roomState.users);
-    }
-
-    setRoomState((prev) => {
-      const updatedSeats = prev.seats.map((st) => {
-        if (st.id === seatId) return { ...st, occupiedBy: myId };
-        if (st.occupiedBy === myId) return { ...st, occupiedBy: null };
-        return st;
-      });
-      const updatedUsers = prev.users.map((u) => {
-        if (u.id === myId) {
-          return { ...u, seatId, isStage: false };
-        }
-        return u;
-      });
-      return {
-        ...prev,
-        seats: updatedSeats,
-        users: updatedUsers,
-      };
-    });
-    setIsStandingOnStage(false);
-  };
-
-  // Bật/tắt lên sân khấu nhún nhảy \o/
-  const handleToggleStage = () => {
-    const nextStage = !isStandingOnStage;
-    setIsStandingOnStage(nextStage);
-    const myId = profile.id;
-
-    if (socket && socket.connected) {
-      socket.emit('toggle-stage', { isStage: nextStage });
-    } else if (cloudSyncRef.current) {
-      cloudSyncRef.current.toggleStage(nextStage, roomState.seats, roomState.users);
-    }
-
-    setRoomState((prev) => {
-      const updatedUsers = prev.users.map((u) => {
-        if (u.id === myId) {
-          return { ...u, isStage: nextStage };
-        }
-        return u;
-      });
-      return { ...prev, users: updatedUsers };
-    });
-  };
-
+  const handleSelectSeat = seatId => sendAction('select-seat', { seatId });
+  const handleToggleStage = () => sendAction('toggle-stage', { isStage: !isStandingOnStage });
   const handleAddVideo = (url, playNow) => {
-    let videoId = '';
-    const match = url.match(/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/|youtube\.com\/shorts\/)([^"&?\/\s]{11})/);
-    if (match && match[1]) videoId = match[1];
-    else if (/^[a-zA-Z0-9_-]{11}$/.test(url.trim())) videoId = url.trim();
-
-    if (videoId) {
-      const newVid = {
-        id: videoId,
-        title: `Video YouTube (${videoId})`,
-        author: profile.nickname || 'Bạn gửi',
-        url: `https://www.youtube.com/watch?v=${videoId}`,
-        thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
-        duration: 240,
-      };
-
-      if (socket && socket.connected) {
-        socket.emit('add-video', { url, playNow });
-      } else if (cloudSyncRef.current) {
-        if (playNow || !roomState.currentVideo) {
-          cloudSyncRef.current.changeVideo(newVid, { isPlaying: true, currentTime: 0 });
-        } else {
-          cloudSyncRef.current.addVideo(newVid, roomState.queue, roomState.currentVideo);
-        }
-      } else {
-        if (playNow || !roomState.currentVideo) {
-          setRoomState((prev) => ({
-            ...prev,
-            currentVideo: newVid,
-            playback: { isPlaying: true, currentTime: 0 },
-          }));
-        } else {
-          setRoomState((prev) => ({
-            ...prev,
-            queue: [...prev.queue, newVid],
-          }));
-        }
-      }
-    }
+    try { parseYouTubeVideo(url); }
+    catch (error) { setConnectionError(error.message); return false; }
+    return sendAction('add-video', { url, playNow });
   };
-
-  const handleSaveProfile = (newProfile) => {
-    setProfile(newProfile);
-    sessionStorage.setItem('cine86_session_user', JSON.stringify(newProfile));
-    if (socket && socket.connected) {
-      socket.emit('update-profile', newProfile);
-    } else if (cloudSyncRef.current) {
-      cloudSyncRef.current.updateProfile(newProfile, roomState.users);
-    }
-    setRoomState((prev) => ({
-      ...prev,
-      users: prev.users.map((u) => (u.id === newProfile.id ? { ...u, ...newProfile } : u)),
-    }));
+  const handleSaveProfile = newProfile => {
+    const updated = { ...profile, ...newProfile, id: profile.id };
+    setProfile(updated);
+    sessionStorage.setItem('cine86_session_user', JSON.stringify(updated));
+    sendAction('update-profile', updated);
   };
-
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(window.location.href);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+  const handleCopyLink = async () => {
+    const link = new URL(window.location.href);
+    link.searchParams.set('room', roomId);
+    try {
+      await navigator.clipboard.writeText(link.href);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      setConnectionError('Không sao chép được. Bạn có thể sao chép link trên thanh địa chỉ.');
+    }
   };
 
   const toggleFullscreen = () => {
@@ -668,9 +319,9 @@ export default function App() {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  const currentTime = roomState.playback?.currentTime || 212;
-  const duration = roomState.currentVideo?.duration || 6235;
-  const skipPercent = Math.round((roomState.skipVotesCount / roomState.totalUsers) * 100);
+  const currentTime = roomState.playback?.currentTime || 0;
+  const duration = roomState.currentVideo?.duration || 0;
+  const skipPercent = Math.round((roomState.skipVotesCount / Math.max(1, roomState.totalUsers)) * 100);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0a0c0e] text-[#cad6bb] select-none font-['Plus_Jakarta_Sans',sans-serif]">
@@ -681,11 +332,12 @@ export default function App() {
           playback={roomState.playback}
           volume={volume}
           isMuted={isMuted}
+          canControl={isHost}
           onSyncAction={handleSyncAction}
           onVideoEnded={handleVideoEnded}
           seats={roomState.seats}
           users={roomState.users}
-          currentUserId={profile.id}
+          currentUserId={currentUserId}
           onSelectSeat={handleSelectSeat}
           isStandingOnStage={isStandingOnStage}
           myProfile={profile}
@@ -766,13 +418,13 @@ export default function App() {
         {/* Góc trên ở giữa: Pill trạng thái phòng */}
         <div className="pointer-events-auto bg-[#131715]/85 backdrop-blur-md border border-[#d6e5c6]/15 rounded-full px-4 py-1.5 flex items-center gap-3 text-xs text-[#cad6bb] shadow-lg">
           <div className="flex items-center gap-1.5 text-[#d8ef82] font-semibold text-[11px]">
-            <span className="w-2 h-2 rounded-full bg-[#d8ef82] animate-pulse" />
-            <span>Đang chiếu</span>
+            <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-[#d8ef82] animate-pulse' : 'bg-amber-400'}`} />
+            <span role="status">{isConnected ? 'Đã kết nối phòng' : 'Chưa kết nối phòng'}</span>
           </div>
           <span className="text-white/20">|</span>
           <div className="flex items-center gap-1.5 text-[11px] font-mono">
             <Users size={13} className="text-[#8e9c80]" />
-            <span>{roomState.users?.length || roomState.totalUsers || 1} đang online</span>
+            <span>{isConnected ? roomState.totalUsers : 0} đang online</span>
           </div>
           <span className="text-white/20">|</span>
           <span className="text-[11px] font-mono text-[#8e9c80]">
@@ -1021,6 +673,12 @@ export default function App() {
         </div>
       </footer>
 
+      {connectionError && (
+        <div role="alert" className="absolute top-20 left-1/2 -translate-x-1/2 z-50 max-w-lg rounded-xl border border-amber-400/40 bg-[#171c18]/95 px-4 py-3 text-xs text-amber-200 shadow-lg">
+          {connectionError}
+        </div>
+      )}
+
       {/* 7. POPUP MODALS & DRAWERS HOÀN THIỆN ĐẦY ĐỦ */}
       <SendVideoModal
         isOpen={isSendVideoOpen}
@@ -1034,7 +692,7 @@ export default function App() {
         queue={roomState.queue}
         currentVideo={roomState.currentVideo}
         onAddVideo={handleAddVideo}
-        onRemoveFromQueue={(index) => socket?.emit('remove-from-queue', { index })}
+        onRemoveFromQueue={(index) => sendAction('remove-from-queue', { index })}
         onVoteSkip={handleVoteSkip}
         skipVotesCount={roomState.skipVotesCount}
         requiredVotes={roomState.requiredVotes}
@@ -1046,32 +704,9 @@ export default function App() {
         <div className="fixed inset-y-0 right-16 z-50 w-80 p-3 animate-pop-in">
           <ChatBox
             messages={roomState.chat}
-            onSendMessage={(text) => {
-              if (socket && socket.connected) {
-                socket.emit('send-message', { text, isStage: isStandingOnStage });
-              } else if (cloudSyncRef.current) {
-                cloudSyncRef.current.sendChatMessage(text, isStandingOnStage);
-              } else {
-                const msg = {
-                  id: Date.now(),
-                  userId: profile.id,
-                  user: profile.nickname || 'Bạn',
-                  text,
-                  time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-                  isStage: isStandingOnStage,
-                };
-                setRoomState((prev) => ({ ...prev, chat: [...prev.chat, msg] }));
-              }
-            }}
-            onSendReaction={(emoji) => {
-              if (socket && socket.connected) {
-                socket.emit('send-reaction', { emoji });
-              } else if (cloudSyncRef.current) {
-                cloudSyncRef.current.sendReaction(emoji);
-              }
-              confetti({ particleCount: 25, spread: 50, origin: { y: 0.75 } });
-            }}
-            currentUserId={profile.id}
+            onSendMessage={sendChatText}
+            onSendReaction={emoji => sendAction('send-reaction', { emoji })}
+            currentUserId={currentUserId}
             onClose={() => setIsChatOpen(false)}
           />
         </div>

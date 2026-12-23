@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { resolveRealtimeConfig } from '../services/realtimeConfig';
+import { parseYouTubeVideo } from '../services/youtubeVideo';
 import {
   X,
   Plus,
@@ -30,15 +32,22 @@ export function SendVideoModal({ isOpen, onClose, onAddVideo }) {
 
     setLoading(true);
     try {
-      const res = await fetch(`http://localhost:4000/api/video-info?url=${encodeURIComponent(url.trim())}`);
-      const data = await res.json();
-      if (data && !data.error) {
-        setPreview(data);
-      } else {
-        alert(data.error || 'Link YouTube không hợp lệ!');
-      }
+      const video = parseYouTubeVideo(url);
+      const config = resolveRealtimeConfig(window.location, import.meta.env);
+      const endpoint = config.transport === 'socket'
+        ? `${config.backendUrl}/api/video-info?url=${encodeURIComponent(video.url)}`
+        : `https://www.youtube.com/oembed?url=${encodeURIComponent(video.url)}&format=json`;
+      try {
+        const res = await fetch(endpoint, { signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.title) video.title = data.title;
+          if (data.author || data.author_name) video.author = data.author || data.author_name;
+        }
+      } catch { /* Valid links can still be sent when metadata is unavailable. */ }
+      setPreview(video);
     } catch (err) {
-      alert('Không thể kết nối máy chủ!');
+      alert(err.message || 'Link YouTube không hợp lệ!');
     } finally {
       setLoading(false);
     }
@@ -46,7 +55,7 @@ export function SendVideoModal({ isOpen, onClose, onAddVideo }) {
 
   const handleConfirm = (playNow = false) => {
     if (!url.trim()) return;
-    onAddVideo(url.trim(), playNow);
+    if (onAddVideo(url.trim(), playNow) === false) return;
     setUrl('');
     setPreview(null);
     onClose();

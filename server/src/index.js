@@ -143,6 +143,7 @@ io.on('connection', (socket) => {
   // Khi hết video (Client báo về): Tự động chuyển bài hoặc LẶP LẠI FULL BÀI TỪ ĐẦU
   socket.on('video-ended', () => {
     if (!currentRoomId) return;
+    if (roomManager.getOrCreateRoom(currentRoomId).hostId !== socket.id) return;
     const result = roomManager.playNext(currentRoomId);
     const room = roomManager.getOrCreateRoom(currentRoomId);
 
@@ -267,6 +268,7 @@ io.on('connection', (socket) => {
       avatar: user.avatar,
       color: user.color,
       seatId: user.seatId,
+      isStage: user.isStage,
       text: text.trim().slice(0, 300),
       timestamp: Date.now(),
     };

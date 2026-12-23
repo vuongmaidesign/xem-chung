@@ -33,9 +33,15 @@ jobs:
       - name: Install Client Dependencies
         run: |
           cd client
-          npm ci || npm install
+          npm ci
+
+      - name: Test Room Synchronization
+        run: npm test --prefix client
 
       - name: Build Vite App
+        env:
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL }}
+          VITE_MQTT_URL: ${{ vars.VITE_MQTT_URL }}
         run: |
           cd client
           npm run build

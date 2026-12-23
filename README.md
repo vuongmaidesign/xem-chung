@@ -5,6 +5,39 @@
 🌐 **Link truy cập trực tiếp trên Web (GitHub Pages)**:  
 👉 **[https://vuongmaidesign.github.io/xem-chung/](https://vuongmaidesign.github.io/xem-chung/)**
 
+### Xem chung bằng link GitHub Pages
+
+GitHub Pages chỉ phục vụ giao diện tĩnh. Bản này đồng bộ phòng qua MQTT WebSocket,
+không cần chạy Node.js trên máy từng người. Người vào đầu làm chủ phòng; video,
+chat, ghế, hàng chờ và bình chọn được xử lý tại chủ phòng rồi gửi cho cả phòng.
+
+1. Mở trang, chờ hiện **Đã kết nối phòng**.
+2. Bấm **Sao chép liên kết**, gửi link có cùng `?room=...` cho bạn.
+3. Khi bạn vào, cả hai phải thấy **2 đang online**. Gửi video hoặc chat để kiểm tra.
+4. Sau khi cập nhật bản sửa, tất cả người xem cần tải lại trang để dùng cùng phiên bản.
+
+Nếu hiện **Chưa kết nối phòng**, các thao tác gửi sẽ báo lỗi và giữ lại nội dung
+chưa gửi. Cần cho phép kết nối `wss://broker.emqx.io:8084/mqtt` trên mạng của cả hai
+máy. MQTT công cộng không cung cấp phòng riêng có mật khẩu; không dùng để gửi
+thông tin nhạy cảm. Dữ liệu phòng chỉ tồn tại trong phiên, không lưu lâu dài.
+
+Chạy `npm test` để kiểm tra đồng bộ phòng và `npm run build` để tạo bản phát hành.
+Kiểm tra trình duyệt chạy nền (cần Python Playwright và Chromium):
+`python client/test/browserSync.py`. Bài này dùng MQTT thật và giả lập YouTube để
+kiểm tra lúc trình phát khởi tạo chậm, không xác nhận phát hình/tiếng YouTube thật.
+
+### Dùng máy chủ Socket.IO riêng (tùy chọn)
+
+Nếu đã triển khai Node.js, có thể dùng một máy chủ chung cho mọi người. Với bản
+GitHub Pages, đặt repository variable **VITE_BACKEND_URL** bằng URL HTTPS của máy
+chủ và chạy lại workflow. Nếu để trống, GitHub Pages tiếp tục dùng MQTT. Có thể
+đặt **VITE_MQTT_URL** để mọi người cùng dùng một broker WSS khác. Những giá trị
+`VITE_*` được đưa vào JavaScript công khai, không đặt mật khẩu hay token bí mật.
+
+Chạy qua IP LAN hoặc tên miền của máy chủ Node.js sẽ dùng Socket.IO cùng địa chỉ,
+không tự chuyển sang phòng MQTT khác khi mất kết nối. Chế độ Vite dev tự chuyển
+tiếp `/socket.io` và `/api` về cổng 4000.
+
 ---
 
 ## ✨ Tính Năng Nổi Bật
@@ -38,6 +71,11 @@
 ### 3. Cách chạy bằng dòng lệnh (Terminal)
 
 ```bash
+# Cài thư viện cho cả server và client trước lần chạy đầu:
+npm ci --prefix server
+npm ci --prefix client
+npm run build
+
 # Chạy toàn bộ ứng dụng (chế độ Production có sẵn giao diện):
 npm start
 
@@ -73,9 +111,9 @@ git push -u origin main
 2. Chọn **New Web Service** -> Kết nối với Repo GitHub bạn vừa tạo.
 3. Cấu hình:
    - **Environment**: `Node`
-   - **Build Command**: `npm install && npm run build`
+   - **Build Command**: `npm ci --prefix server && npm ci --prefix client && npm run build`
    - **Start Command**: `npm start`
-4. Bấm **Deploy**. Sau 2 phút, bạn sẽ có một đường link public (ví dụ: `https://cineparty.onrender.com`) để gửi cho anh em vào quẩy chung!
+4. Bấm **Deploy**. Khi triển khai thành công, dùng đường link public được cấp để gửi cho bạn bè.
 
 ---
 
